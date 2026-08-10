@@ -107,6 +107,30 @@ def loaded(webview: WebKit2.WebView, event: WebKit2.LoadEvent) -> None:
             right:{left:right.left,right:right.right,width:right.width,top:right.top,height:right.height},
           },
         };
+        const expressions = [
+          'neutral','wide','excited','surprised','happy','laugh','half-lidded',
+          'glance-left','glance-right','curious-left','curious-right','focused',
+          'focus-left','focus-right','droopy','worried','annoyed','low-power',
+          'flat','closed','blink','double-blink','blink-left','blink-right',
+          'wink-left','wink-right','confused'
+        ];
+        const moodFor = expression => expression === 'closed' ? 'sleeping' : expression === 'half-lidded' ? 'bored' : 'awake';
+        const expressionReport = {};
+        for (const expression of expressions) {
+          face.dataset.expression = expression;
+          face.dataset.mood = moodFor(expression);
+          const eyeNodes = [...document.querySelectorAll('.eye')];
+          const boxes = eyeNodes.map(node => node.getBoundingClientRect());
+          expressionReport[expression] = {
+            insideViewport: boxes.every(box => box.left >= -1 && box.right <= innerWidth + 1 && box.top >= -1 && box.bottom <= innerHeight + 1),
+            nonzero: boxes.every(box => box.width > 1 && box.height > 1),
+            eyeAnimation: getComputedStyle(eyeNodes[0]).animationName,
+            slotAnimation: getComputedStyle(slots[0]).animationName,
+          };
+        }
+        face.dataset.expression = 'neutral';
+        face.dataset.mood = 'awake';
+        overview.expressions = expressionReport;
         dashboard.dataset.view = 'status';
         const content = document.querySelector('.content-grid');
         const contentRect = content.getBoundingClientRect();
@@ -161,7 +185,25 @@ def main() -> int:
         status["noScroll"],
         status["cardsInside"],
         status["visibleCards"] >= 10,
+        all(item["insideViewport"] and item["nonzero"] for item in overview["expressions"].values()),
     ]
+    expected_animations = {
+        "excited": "kr-eye-excited",
+        "annoyed": "kr-annoyed-light",
+        "low-power": "kr-voltage-sweep",
+        "blink": "kr-eye-blink",
+        "double-blink": "kr-eye-double-blink",
+        "closed": "kr-sleep-breathe",
+        "half-lidded": "kr-bored-yawn",
+    }
+    checks.extend(
+        overview["expressions"][expression]["eyeAnimation"] == animation
+        for expression, animation in expected_animations.items()
+    )
+    checks.extend([
+        overview["expressions"]["laugh"]["slotAnimation"] == "kr-laugh",
+        overview["expressions"]["confused"]["slotAnimation"] == "kr-confused",
+    ])
     return 0 if all(checks) else 1
 
 
