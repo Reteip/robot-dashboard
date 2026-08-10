@@ -1,0 +1,94 @@
+/* Final visual layer for the fixed, information-dense Robot Status screen. */
+
+.dashboard[data-view="status"] .card {
+  border-color:#1b3c55;
+  background:
+    linear-gradient(180deg,rgba(91,189,247,.035),transparent 34%),
+    linear-gradient(145deg,rgba(10,25,39,.98),rgba(5,14,24,.98));
+  box-shadow:inset 0 1px rgba(139,218,255,.035),0 12px 34px rgba(0,0,0,.24);
+}
+
+.dashboard[data-view="status"] .card::before {
+  content:"";
+  position:absolute;
+  z-index:0;
+  left:0;top:0;bottom:0;
+  width:2px;
+  background:linear-gradient(transparent,rgba(55,178,246,.55),transparent);
+  opacity:.7;
+}
+
+.dashboard[data-view="status"] .card-heading {
+  align-items:center;
+  min-height:12px;
+  font-weight:700;
+  text-shadow:0 0 16px rgba(70,188,255,.18);
+}
+
+.dashboard[data-view="status"] .card-heading > span:first-child {
+  color:#c4dfef;
+}
+
+.dashboard[data-view="status"] .metric-value strong,
+.dashboard[data-view="status"] .battery-reading strong,
+.dashboard[data-view="status"] .drive-values strong {
+  text-shadow:0 0 22px rgba(58,174,241,.16);
+}
+
+.dashboard[data-view="status"] .connectivity dl {
+  position:relative;
+  z-index:1;
+}
+
+.dashboard[data-view="status"] .connectivity dd {
+  display:flex;
+  justify-content:flex-end;
+  align-items:center;
+  gap:7px;
+  white-space:nowrap;
+}
+
+.signal-readout i {
+  height:14px;
+  display:flex;
+  align-items:flex-end;
+  gap:2px;
+  flex:0 0 auto;
+}
+
+.signal-readout i b {
+  width:3px;
+  border-radius:2px 2px 0 0;
+  background:#2aa8ff;
+  box-shadow:0 0 6px rgba(42,168,255,.65);
+  opacity:.18;
+  transition:opacity .3s ease;
+}
+
+.signal-readout i b:nth-child(1){height:4px}
+.signal-readout i b:nth-child(2){height:7px}
+.signal-readout i b:nth-child(3){height:10px}
+.signal-readout i b:nth-child(4){height:13px}
+.signal-readout[data-level="1"] i b:nth-child(-n+1),
+.signal-readout[data-level="2"] i b:nth-child(-n+2),
+.signal-readout[data-level="3"] i b:nth-child(-n+3),
+.signal-readout[data-level="4"] i b:nth-child(-n+4){opacity:1}
+
+.dashboard[data-view="status"] .temperature::before { background:linear-gradient(transparent,rgba(62,196,255,.62),transparent); }
+.dashboard[data-view="status"] .power-card::before,
+.dashboard[data-view="status"] .battery-card::before { background:linear-gradient(transparent,rgba(99,203,255,.74),transparent); }
+.dashboard[data-view="status"] .connectivity::before { background:linear-gradient(transparent,rgba(54,199,242,.7),transparent); }
+.dashboard[data-view="status"] .joints-card::before,
+.dashboard[data-view="status"] .pose-card::before { background:linear-gradient(transparent,rgba(77,169,255,.64),transparent); }
+
+@media(max-height:650px) {
+  .signal-readout i{height:10px}
+  .signal-readout i b:nth-child(1){height:3px}
+  .signal-readout i b:nth-child(2){height:5px}
+  .signal-readout i b:nth-child(3){height:7px}
+  .signal-readout i b:nth-child(4){height:9px}
+}
+
+@media(prefers-reduced-motion:reduce) {
+  .signal-readout i b{transition:none}
+}

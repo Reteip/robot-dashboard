@@ -1,0 +1,336 @@
+/*
+ * KruitbosRos eye renderer
+ *
+ * Layout, gaze, shape and light live on separate elements:
+ *   .eyes     — an exactly centered pair
+ *   .eye-slot — shared gaze movement and soft ambient light
+ *   .eye      — expression geometry and glass surface
+ * This separation prevents animation transforms from changing pair alignment.
+ */
+
+.dashboard[data-view="overview"] .robot-art,
+.dashboard[data-view="overview"] .robot-face,
+.dashboard[data-view="overview"] .face-shell {
+  width:100%;
+  height:100%;
+  min-width:0;
+  min-height:0;
+  max-width:none;
+  max-height:none;
+  margin:0;
+  transform:none;
+}
+
+.dashboard[data-view="overview"] .face-shell {
+  position:relative;
+  display:block;
+  overflow:hidden;
+  background:
+    radial-gradient(ellipse at 50% 44%,rgba(27,111,172,.14) 0%,rgba(9,34,55,.08) 38%,transparent 68%);
+}
+
+.dashboard[data-view="overview"] .eyes {
+  --eye-size:clamp(280px,26vw,500px);
+  --eye-gap:clamp(150px,12vw,240px);
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  padding:0;
+  margin:0;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:var(--eye-gap);
+  transform:none!important;
+  cursor:pointer;
+  touch-action:manipulation;
+}
+
+.dashboard[data-view="overview"] .eye-slot {
+  position:relative;
+  inset:auto;
+  left:auto!important;
+  right:auto!important;
+  top:auto!important;
+  bottom:auto!important;
+  flex:0 0 var(--eye-size);
+  width:var(--eye-size);
+  height:var(--eye-size);
+  min-width:0;
+  min-height:0;
+  display:grid;
+  place-items:center;
+  transform:translate(var(--look-x),var(--look-y));
+  transition:transform .52s cubic-bezier(.2,.78,.2,1);
+  will-change:transform;
+  isolation:isolate;
+}
+
+/* Ambient light is independent of the clipped eye, avoiding hard glow cutoffs. */
+.dashboard[data-view="overview"] .eye-slot::before {
+  content:"";
+  position:absolute;
+  inset:8%;
+  z-index:-1;
+  border-radius:28%;
+  background:rgba(44,174,244,.48);
+  filter:blur(30px);
+  opacity:.72;
+  transform:scale(.94);
+  transition:opacity .3s,background .35s,transform .35s;
+  pointer-events:none;
+}
+
+.dashboard[data-view="overview"] .robot-face[data-expression] .eye {
+  position:relative;
+  left:0;
+  top:0;
+  width:100%!important;
+  height:100%;
+  aspect-ratio:1;
+  display:block;
+  overflow:hidden;
+  border:1px solid rgba(177,231,255,.42);
+  border-radius:24%;
+  clip-path:none;
+  opacity:1;
+  transform:none;
+  transform-origin:center;
+  background:
+    linear-gradient(145deg,#e4f8ff 0%,#94ddff 13%,#48bcf7 38%,#1798df 68%,#0872b7 100%);
+  box-shadow:
+    inset 14px 16px 30px rgba(243,252,255,.26),
+    inset -18px -24px 34px rgba(3,63,111,.24),
+    0 0 12px rgba(116,216,255,.7),
+    0 0 28px rgba(42,168,255,.44);
+  filter:none;
+  transition:
+    transform .3s cubic-bezier(.2,.8,.2,1),
+    border-radius .32s ease,
+    clip-path .32s ease,
+    opacity .25s ease,
+    background .35s ease,
+    box-shadow .35s ease;
+  will-change:transform,clip-path;
+}
+
+/* Glass highlight and lower lens depth. */
+.dashboard[data-view="overview"] .robot-face[data-expression] .eye::before {
+  content:"";
+  position:absolute;
+  inset:4% 7% 46%;
+  border-radius:24% 24% 50% 50%;
+  background:linear-gradient(180deg,rgba(255,255,255,.52),rgba(213,244,255,.14) 54%,transparent);
+  opacity:.56;
+  pointer-events:none;
+}
+
+.dashboard[data-view="overview"] .robot-face[data-expression] .eye::after {
+  content:"";
+  position:absolute;
+  left:9%;right:9%;bottom:4%;height:24%;
+  border-radius:50%;
+  background:radial-gradient(ellipse at center,rgba(0,70,125,.2),transparent 70%);
+  opacity:.75;
+  pointer-events:none;
+}
+
+/* Friendly neutral family. */
+.dashboard[data-view="overview"] .robot-face[data-expression="neutral"] .eye {
+  transform:none;
+  border-radius:24%;
+}
+.dashboard[data-view="overview"] .robot-face[data-mood="offline"] .eye {
+  opacity:.78;
+  filter:saturate(.78) brightness(.84);
+}
+.dashboard[data-view="overview"] .robot-face[data-mood="offline"] .eye-slot::before {
+  opacity:.36;
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="wide"] .eye {
+  transform:scale(1.035,.92);
+  border-radius:25%;
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="excited"] .eye {
+  border-radius:28%;
+  animation:kr-eye-excited .72s ease-in-out infinite alternate;
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="surprised"] .eye {
+  transform:scale(.78,1.04);
+  border-radius:34%;
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="happy"] .eye,
+.dashboard[data-view="overview"] .robot-face[data-expression="laugh"] .eye {
+  clip-path:polygon(0 20%,12% 8%,50% 20%,88% 8%,100% 20%,100% 100%,0 100%);
+  transform:scaleY(.84);
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="half-lidded"] .eye {
+  clip-path:polygon(0 38%,18% 27%,50% 32%,82% 27%,100% 38%,100% 100%,0 100%);
+  transform:scaleY(.64);
+  opacity:.8;
+}
+
+/* Deliberate gaze shapes remain mirrored around the centered pair. */
+.dashboard[data-view="overview"] .robot-face[data-expression="glance-left"] .eye-left,
+.dashboard[data-view="overview"] .robot-face[data-expression="curious-left"] .eye-left,
+.dashboard[data-view="overview"] .robot-face[data-expression="glance-right"] .eye-right,
+.dashboard[data-view="overview"] .robot-face[data-expression="curious-right"] .eye-right {
+  transform:scaleX(.78);
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="curious-left"] .eye-right,
+.dashboard[data-view="overview"] .robot-face[data-expression="curious-right"] .eye-left {
+  transform:scale(1.03);
+  border-radius:29%;
+}
+
+/* Focused expressions are reserved for actual robot motion. */
+.dashboard[data-view="overview"] .robot-face[data-expression="focused"] .eye-left,
+.dashboard[data-view="overview"] .robot-face[data-expression="focus-right"] .eye-left {
+  clip-path:polygon(0 6%,100% 24%,100% 100%,0 100%);
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="focused"] .eye-right,
+.dashboard[data-view="overview"] .robot-face[data-expression="focus-left"] .eye-right {
+  clip-path:polygon(0 24%,100% 6%,100% 100%,0 100%);
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="focus-left"] .eye-left,
+.dashboard[data-view="overview"] .robot-face[data-expression="focus-right"] .eye-right {
+  transform:scaleX(.82);
+}
+
+/* Tired, concerned and annoyed retain smooth light behind their clipped lens. */
+.dashboard[data-view="overview"] .robot-face[data-expression="droopy"] .eye-left {
+  clip-path:polygon(0 35%,100% 8%,100% 100%,0 100%);
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="droopy"] .eye-right {
+  clip-path:polygon(0 8%,100% 35%,100% 100%,0 100%);
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="droopy"] .eye {
+  transform:translateY(10px) scaleY(.78);
+  opacity:.78;
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="worried"] .eye-left {
+  clip-path:polygon(0 10%,100% 31%,100% 100%,0 100%);
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="worried"] .eye-right {
+  clip-path:polygon(0 31%,100% 10%,100% 100%,0 100%);
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="annoyed"] .eye-left {
+  clip-path:polygon(0 4%,100% 38%,100% 100%,0 100%);
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="annoyed"] .eye-right {
+  clip-path:polygon(0 38%,100% 4%,100% 100%,0 100%);
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="annoyed"] .eye {
+  transform:scaleY(.78);
+  animation:kr-annoyed-light .4s ease-in-out infinite alternate;
+}
+
+/* Low power is the only amber state; the moving band reads clearly as voltage. */
+.dashboard[data-view="overview"] .robot-face[data-expression="low-power"] .eye {
+  clip-path:polygon(0 30%,16% 17%,50% 24%,84% 17%,100% 30%,100% 100%,0 100%);
+  transform:scaleY(.7);
+  border-color:rgba(255,231,168,.46);
+  background:
+    linear-gradient(90deg,transparent 0 38%,rgba(255,249,214,.78) 48%,transparent 58%) 140% 0/220% 100% no-repeat,
+    linear-gradient(145deg,#fff0b0,#efb84a 45%,#b96c19);
+  box-shadow:inset 12px 14px 24px rgba(255,252,222,.26),inset -16px -20px 30px rgba(112,56,5,.22),0 0 15px rgba(244,190,75,.65),0 0 30px rgba(218,139,31,.35);
+  animation:kr-voltage-sweep 2.1s ease-in-out infinite;
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="low-power"] .eye-slot::before {
+  background:rgba(224,147,39,.46);
+}
+
+/* Full blinks become unmistakable thin bars. */
+.dashboard[data-view="overview"] .robot-face[data-expression="flat"] .eye,
+.dashboard[data-view="overview"] .robot-face[data-expression="closed"] .eye,
+.dashboard[data-view="overview"] .robot-face[data-expression="wink-left"] .eye-left,
+.dashboard[data-view="overview"] .robot-face[data-expression="wink-right"] .eye-right {
+  clip-path:none;
+  border-radius:999px;
+  transform:scale(.92,.035);
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="blink"] .eye,
+.dashboard[data-view="overview"] .robot-face[data-expression="blink-left"] .eye-left,
+.dashboard[data-view="overview"] .robot-face[data-expression="blink-right"] .eye-right {
+  animation:kr-eye-blink .62s cubic-bezier(.35,0,.2,1) 1;
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="double-blink"] .eye {
+  animation:kr-eye-double-blink .72s cubic-bezier(.35,0,.2,1) 1;
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="closed"] .eye-slot::before,
+.dashboard[data-view="overview"] .robot-face[data-expression="flat"] .eye-slot::before {
+  opacity:.34;
+  transform:scale(.82,.18);
+}
+.dashboard[data-view="overview"] .robot-face[data-mood="sleeping"] .eye {
+  animation:kr-sleep-breathe 3.4s ease-in-out infinite alternate;
+}
+.dashboard[data-view="overview"] .robot-face[data-mood="bored"] .eye {
+  animation:kr-bored-yawn 20s ease-in-out infinite;
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="confused"] .eye-slot {
+  animation:kr-confused .16s ease-in-out infinite alternate;
+}
+.dashboard[data-view="overview"] .robot-face[data-expression="laugh"] .eye-slot {
+  animation:kr-laugh .48s ease-in-out infinite alternate;
+}
+
+@keyframes kr-eye-blink {
+  0%,100%{transform:none;border-radius:24%}
+  42%,68%{transform:scale(.94,.035);border-radius:999px}
+}
+@keyframes kr-eye-double-blink {
+  0%,27%,48%,74%,100%{transform:none}
+  14%,61%{transform:scale(.94,.035);border-radius:999px}
+}
+@keyframes kr-eye-excited {
+  from{transform:scale(.97);filter:brightness(.96)}
+  to{transform:scale(1.035);filter:brightness(1.08)}
+}
+@keyframes kr-annoyed-light {
+  from{filter:brightness(.82)}
+  to{filter:brightness(1.05)}
+}
+@keyframes kr-voltage-sweep {
+  0%,18%{background-position:140% 0,0 0;filter:brightness(.82)}
+  66%,100%{background-position:-80% 0,0 0;filter:brightness(1.04)}
+}
+@keyframes kr-sleep-breathe {
+  from{transform:scale(.9,.025);opacity:.48}
+  to{transform:scale(.94,.045);opacity:.8}
+}
+@keyframes kr-bored-yawn {
+  0%,69%,100%{transform:scaleY(.64)}
+  76%,89%{transform:scaleY(.18)}
+}
+@keyframes kr-confused {
+  from{transform:translate(calc(var(--look-x) - 8px),var(--look-y))}
+  to{transform:translate(calc(var(--look-x) + 8px),var(--look-y))}
+}
+@keyframes kr-laugh {
+  from{transform:translate(var(--look-x),calc(var(--look-y) - 7px))}
+  to{transform:translate(var(--look-x),calc(var(--look-y) + 7px))}
+}
+
+@media(max-height:650px) {
+  .dashboard[data-view="overview"] .eyes {
+    --eye-size:clamp(220px,52vh,360px);
+    --eye-gap:clamp(110px,12vw,200px);
+  }
+}
+
+@media(max-width:900px) {
+  .dashboard[data-view="overview"] .eyes {
+    --eye-size:clamp(210px,32vw,290px);
+    --eye-gap:clamp(80px,10vw,140px);
+  }
+}
+
+@media(prefers-reduced-motion:reduce) {
+  .dashboard[data-view="overview"] .eye-slot,
+  .dashboard[data-view="overview"] .robot-face[data-expression] .eye {
+    animation:none!important;
+    transition:none!important;
+  }
+}

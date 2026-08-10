@@ -1,0 +1,454 @@
+const $ = (id) => document.getElementById(id);
+
+function pad(value) { return String(value).padStart(2, '0'); }
+function formatUptime(total) {
+  total = Math.max(0, Number(total) || 0);
+  const days = Math.floor(total / 86400);
+  const hours = Math.floor((total % 86400) / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = Math.floor(total % 60);
+  return `${days ? `${days}D ` : ''}${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+}
+function setRing(id, value) {
+  const pct = Math.max(0, Math.min(100, Number(value) || 0));
+  $(id).style.background = `radial-gradient(circle,#f7fcff 58%,transparent 60%),conic-gradient(var(--mint) ${pct}%,#d7edf9 ${pct}%)`;
+}
+function updateClock() {
+  const now = new Date();
+  $('clock').textContent = now.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', hour12:false});
+  $('date').textContent = now.toLocaleDateString([], {weekday:'short', day:'2-digit', month:'short'}).toUpperCase();
+}
+
+function setTelemetryValue(id, value, digits = 1) {
+  $(id).textContent = Number.isFinite(Number(value)) ? Number(value).toFixed(digits) : '—';
+}
+
+const robotAnimation = {
+  current: [0, 0, 0, 0, 0, 0],
+  target: [0, 0, 0, 0, 0, 0],
+};
+
+const personality = {
+  temperature: null,
+  lastJoints: null,
+  armMovingUntil: 0,
+  lastTelemetry: null,
+  lastActivityAt: Date.now(),
+  lastMood: 'idle',
+  expressionUntil: 0,
+  nextBlinkAt: Date.now() + 3200,
+  nextIdleExpressionAt: Date.now() + 8500,
+  manualExpressionUntil: 0,
+  eyePokes: [],
+  annoyedUntil: 0,
+  gazeX: 0,
+  gazeY: 0,
+  nextGazeAt: Date.now() + 8000,
+  returnGazeAt: 0,
+  gazeIndex: 0,
+};
+
+const idleExpressions = [
+  ['happy', 1300],
+  ['laugh', 850],
+  ['confused', 650],
+  ['wink-left', 720],
+  ['wink-right', 720],
+  ['surprised', 950],
+];
+
+function randomBetween(minimum, maximum) {
+  return minimum + Math.random() * (maximum - minimum);
+}
+
+function showExpression(face, expression, duration = 0, now = Date.now()) {
+  face.dataset.expression = expression;
+  personality.expressionUntil = duration ? now + duration : 0;
+}
+
+function updateExpression(face, mood, now, angular = 0) {
+  const previousMood = personality.lastMood;
+  if (personality.manualExpressionUntil > now) {
+    personality.lastMood = mood;
+    return;
+  }
+  if (mood !== previousMood) personality.expressionUntil = 0;
+
+  if (mood === 'speaking') {
+    showExpression(face, 'excited');
+  } else if (mood === 'moving') {
+    showExpression(face, angular < -4 ? 'focus-left' : angular > 4 ? 'focus-right' : 'wide');
+  } else if (mood === 'arm') {
+    showExpression(face, 'focused');
+  } else if (mood === 'bored') {
+    showExpression(face, 'half-lidded');
+  } else if (mood === 'sleeping') {
+    showExpression(face, 'closed');
+  } else if (mood === 'low') {
+    showExpression(face, 'low-power');
+  } else if (mood === 'hot') {
+    showExpression(face, 'worried');
+  } else if (mood === 'offline') {
+    showExpression(face, 'neutral');
+  } else if (mood === 'awake') {
+    const justWoke = previousMood === 'bored' || previousMood === 'sleeping' || previousMood === 'offline';
+    if (justWoke) {
+      showExpression(face, 'happy', 1500, now);
+      personality.nextBlinkAt = now + randomBetween(3200, 5200);
+      personality.nextIdleExpressionAt = now + randomBetween(8000, 13000);
+    } else if (personality.expressionUntil > now) {
+      // Let short eye gestures finish instead of resetting them every telemetry tick.
+    } else if (now >= personality.nextBlinkAt) {
+      showExpression(face, Math.random() < 0.18 ? 'double-blink' : 'blink', 520, now);
+      personality.nextBlinkAt = now + randomBetween(3400, 6800);
+    } else if (now >= personality.nextIdleExpressionAt) {
+      const [expression, duration] = idleExpressions[Math.floor(Math.random() * idleExpressions.length)];
+      showExpression(face, expression, duration, now);
+      personality.nextIdleExpressionAt = now + randomBetween(8500, 15500);
+    } else {
+      showExpression(face, 'neutral');
+    }
+  }
+  personality.lastMood = mood;
+}
+
+function clamp(value, minimum, maximum) {
+  return Math.max(minimum, Math.min(maximum, value));
+}
+
+function setRobotPose(joints) {
+  if (!joints || joints.length < 6) return;
+  // The artwork was drawn at the robot's common home pose. Joint deltas are
+  // scaled slightly so the full physical range remains legible in 2D.
+  robotAnimation.target = [
+    clamp((joints[0] - 90) * 0.5, -50, 50),
+    clamp((joints[1] - 125) * 0.65, -70, 70),
+    clamp((joints[2] - 3) * 0.65, -75, 75),
+    clamp(joints[3] * 0.5, -65, 65),
+    clamp((joints[4] - 90) * 0.7, -70, 70),
+    clamp(Math.abs(joints[5]) * 0.12, 0, 11),
+  ];
+}
+
+function animateRobot() {
+  robotAnimation.current = robotAnimation.current.map((value, index) => {
+    const next = value + (robotAnimation.target[index] - value) * 0.12;
+    return Math.abs(robotAnimation.target[index] - next) < 0.01 ? robotAnimation.target[index] : next;
+  });
+  const [base, shoulder, elbow, wrist, tool, grip] = robotAnimation.current;
+  $('robot-joint-1').setAttribute('transform', `rotate(${base.toFixed(2)} 280 208)`);
+  $('robot-joint-2').setAttribute('transform', `rotate(${shoulder.toFixed(2)} 280 208)`);
+  $('robot-joint-3').setAttribute('transform', `rotate(${elbow.toFixed(2)} 354 97)`);
+  $('robot-joint-4').setAttribute('transform', `rotate(${wrist.toFixed(2)} 430 142)`);
+  $('robot-joint-5').setAttribute('transform', `rotate(${tool.toFixed(2)} 489 102)`);
+  $('robot-claw-upper').setAttribute('transform', `translate(0 ${(-grip).toFixed(2)})`);
+  $('robot-claw-lower').setAttribute('transform', `translate(0 ${grip.toFixed(2)})`);
+  requestAnimationFrame(animateRobot);
+}
+
+function updatePersonality(telemetry) {
+  personality.lastTelemetry = telemetry;
+  const face = $('robot-face');
+  const live = Boolean(telemetry?.available);
+  const motion = telemetry?.motion;
+  const battery = telemetry?.battery;
+  const speech = telemetry?.speech;
+  const pose = telemetry?.end_effector;
+  const now = Date.now();
+  const speaking = live && Boolean(speech?.speaking && speech?.text);
+  const linear = live && motion?.available ? Number(motion.linear_mps) || 0 : 0;
+  const angular = live && motion?.available ? Number(motion.angular_dps) || 0 : 0;
+  const moving = Math.abs(linear) > 0.015 || Math.abs(angular) > 2;
+  const armMoving = now < personality.armMovingUntil;
+  const active = speaking || moving || armMoving;
+  if (active) personality.lastActivityAt = now;
+  const inactiveFor = now - personality.lastActivityAt;
+  const lowBattery = live && battery?.available && Number(battery.percent) <= 20;
+  const hot = Number(personality.temperature) >= 75;
+
+  let mood = 'awake';
+  let state = 'READY';
+  let message = 'Ready when you are.';
+  if (!live) {
+    mood = 'offline'; state = 'WAITING FOR ROS'; message = 'I’m waking up…';
+  } else if (speaking) {
+    mood = 'speaking'; state = 'SPEAKING'; message = speech.text;
+  } else if (lowBattery) {
+    mood = 'low'; state = 'LOW ENERGY'; message = 'A little energy would be nice.';
+  } else if (hot) {
+    mood = 'hot'; state = 'RUNNING WARM'; message = 'It’s getting warm in here.';
+  } else if (moving) {
+    mood = 'moving'; state = 'IN MOTION'; message = Math.abs(angular) > 5 ? 'Turning—wheee!' : 'On my way!';
+  } else if (armMoving) {
+    mood = 'arm'; state = 'ARM IN MOTION'; message = 'Careful—precision work.';
+  } else if (inactiveFor >= 120000) {
+    mood = 'sleeping'; state = 'NAPPING'; message = 'Zzz…';
+  } else if (inactiveFor >= 30000) {
+    mood = 'bored'; state = 'WAITING'; message = 'Hmm… anything fun to do?';
+  }
+
+  const retainSpeech = live && Boolean(speech?.text) && inactiveFor < 30000;
+  if (retainSpeech) message = speech.text;
+
+  if (mood === 'awake' && personality.returnGazeAt && now >= personality.returnGazeAt) {
+    personality.gazeX = 0;
+    personality.gazeY = 0;
+    personality.returnGazeAt = 0;
+    personality.nextGazeAt = now + randomBetween(6500, 11000);
+  } else if (mood === 'awake' && !personality.returnGazeAt && now >= personality.nextGazeAt) {
+    const positions = [
+      [-44,-12], [44,8], [-34,14], [34,-10], [0,-16],
+    ];
+    [personality.gazeX, personality.gazeY] = positions[personality.gazeIndex % positions.length];
+    personality.gazeIndex += 1;
+    personality.returnGazeAt = now + randomBetween(650, 900);
+  }
+  let lookX = moving ? clamp(angular * 2.7, -52, 52) : mood === 'awake' ? personality.gazeX : 0;
+  let lookY = mood === 'awake' ? personality.gazeY : 0;
+  if (moving && Number(motion?.linear_x) > 0.01) lookY = -10;
+  if (armMoving && pose?.available && !moving) {
+    lookX = clamp(Number(pose.position_m?.[1]) * 75, -8, 8);
+    lookY = clamp((0.27 - Number(pose.position_m?.[2])) * 45, -6, 6);
+  }
+  face.dataset.mood = mood;
+  face.dataset.gaze = lookX < -12 ? 'left' : lookX > 12 ? 'right' : 'center';
+  updateExpression(face, mood, now, angular);
+  face.classList.toggle('show-caption', speaking || retainSpeech);
+  face.style.setProperty('--look-x', `${lookX.toFixed(1)}px`);
+  face.style.setProperty('--look-y', `${lookY.toFixed(1)}px`);
+  face.style.setProperty('--face-tilt', '0deg');
+  $('face-state-text').textContent = state;
+  $('speech-text').textContent = message;
+  $('speech-card').classList.toggle('long-speech', message.length > 120);
+  $('speech-card').classList.toggle('very-long-speech', message.length > 240);
+  $('overview-battery').textContent = battery?.available ? `${battery.percent}%` : '—%';
+  $('overview-speed').textContent = motion?.available ? `${linear.toFixed(2)} m/s` : '— m/s';
+  $('overview-arm').textContent = telemetry?.joints?.available ? (armMoving ? 'MOVING' : 'READY') : 'WAITING';
+}
+
+function wakePersonality() {
+  personality.lastActivityAt = Date.now();
+  if (personality.lastTelemetry) updatePersonality(personality.lastTelemetry);
+}
+
+function pokeEye(side, event) {
+  event.preventDefault();
+  event.stopPropagation();
+  wakePersonality();
+  const now = Date.now();
+  const face = $('robot-face');
+  personality.eyePokes = personality.eyePokes.filter((timestamp) => now - timestamp < 10000);
+  personality.eyePokes.push(now);
+
+  if (personality.annoyedUntil > now || personality.eyePokes.length >= 4) {
+    personality.annoyedUntil = now + 2800;
+    personality.manualExpressionUntil = personality.annoyedUntil;
+    personality.eyePokes = [];
+    showExpression(face, 'annoyed', 2800, now);
+    return;
+  }
+
+  personality.manualExpressionUntil = now + 680;
+  // Reset first so tapping the same eye repeatedly restarts its CSS animation.
+  face.dataset.expression = 'neutral';
+  void face.offsetWidth;
+  showExpression(face, `blink-${side}`, 680, now);
+}
+
+function updateTelemetry(telemetry) {
+  const live = telemetry && telemetry.available;
+  const joints = telemetry?.joints;
+  const jointLive = live && joints?.available;
+  $('joint-status').textContent = jointLive ? 'LIVE' : 'WAITING';
+  $('joint-status').classList.toggle('offline', !jointLive);
+  for (let index = 0; index < 6; index += 1) {
+    setTelemetryValue(`joint-${index + 1}`, jointLive ? joints.values[index]?.degrees : null);
+  }
+  if (jointLive) {
+    const currentJoints = joints.values.map((joint) => Number(joint.degrees));
+    if (personality.lastJoints && currentJoints.some((value, index) => Math.abs(value - personality.lastJoints[index]) > 0.25)) {
+      personality.armMovingUntil = Date.now() + 1400;
+    }
+    personality.lastJoints = currentJoints;
+    setRobotPose(currentJoints);
+  }
+
+  const pose = telemetry?.end_effector;
+  const poseLive = live && pose?.available;
+  ['x','y','z'].forEach((axis, index) => setTelemetryValue(`pose-${axis}`, poseLive ? pose.position_m[index] : null, 3));
+  ['roll','pitch','yaw'].forEach((axis, index) => setTelemetryValue(`pose-${axis}`, poseLive ? pose.orientation_deg[index] : null));
+
+  const motion = telemetry?.motion;
+  setTelemetryValue('linear-speed', live && motion?.available ? motion.linear_mps : null, 2);
+  setTelemetryValue('angular-speed', live && motion?.available ? motion.angular_dps : null);
+
+  const battery = telemetry?.battery;
+  const batteryLive = live && battery?.available;
+  $('battery-percent').textContent = batteryLive ? battery.percent : '—';
+  $('battery-voltage').textContent = batteryLive ? `${Number(battery.voltage).toFixed(2)} V` : '— V';
+  $('battery-meter').style.width = `${batteryLive ? battery.percent : 0}%`;
+  $('battery-caption').textContent = batteryLive ? 'Estimated from live pack voltage' : 'Waiting for /battery';
+  updatePersonality(telemetry);
+}
+
+async function refreshTelemetry() {
+  try {
+    const response = await fetch('/api/telemetry', {cache:'no-store'});
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    updateTelemetry(await response.json());
+  } catch (error) {
+    updateTelemetry(null);
+  }
+}
+
+let displayedUptime = 0;
+async function refresh() {
+  const refreshButton = $('refresh-button');
+  refreshButton.classList.add('loading');
+  refreshButton.disabled = true;
+  try {
+    const response = await fetch('/api/status', {cache:'no-store'});
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    const sys = data.system;
+    const tegra = sys.tegrastats || {};
+    const tegraLive = Boolean(tegra.available);
+    const tegraTemperatures = Object.values(tegra.temperatures_c || {}).map(Number).filter(Number.isFinite);
+    const displayedTemperature = tegraTemperatures.length ? Math.max(...tegraTemperatures) : sys.temperature;
+    const displayedCpu = tegraLive ? Number(tegra.cpu_percent) : Number(sys.cpu_percent);
+    personality.temperature = displayedTemperature;
+    displayedUptime = sys.uptime_seconds;
+    $('robot-name').textContent = data.robot.name;
+    $('robot-serial').textContent = data.robot.serial;
+    $('software').textContent = data.robot.software;
+    $('temperature').textContent = displayedTemperature ?? '—';
+    $('temp-meter').style.width = `${Math.min(displayedTemperature ?? 0, 100)}%`;
+    $('temp-caption').textContent = displayedTemperature == null ? 'Thermal sensor unavailable' : tegraLive ? `TJ ${tegra.temperatures_c?.tj ?? '—'}° · GPU ${tegra.temperatures_c?.gpu ?? '—'}° · CPU ${tegra.temperatures_c?.cpu ?? '—'}°` : displayedTemperature < 70 ? 'Thermals within nominal range' : 'Elevated temperature detected';
+    $('cpu').textContent = Number.isFinite(displayedCpu) ? Math.round(displayedCpu) : '—';
+    $('cpu-meter').style.width = `${Number.isFinite(displayedCpu) ? clamp(displayedCpu, 0, 100) : 0}%`;
+    const cores = Array.isArray(tegra.cpu_cores) ? tegra.cpu_cores : [];
+    for (let index = 0; index < 6; index += 1) {
+      const core = cores[index];
+      const coreElement = $(`core-${index + 1}`);
+      coreElement.style.setProperty('--core-load', `${core?.online ? clamp(Number(core.percent), 0, 100) : 0}%`);
+      coreElement.classList.toggle('offline', Boolean(core && !core.online));
+      coreElement.dataset.value = core?.online ? `${core.percent}%` : 'OFF';
+      coreElement.setAttribute('aria-label', core?.online ? `Core ${index + 1}, ${core.percent} percent at ${core.mhz} megahertz` : `Core ${index + 1}, offline`);
+      coreElement.title = core?.online ? `Core ${index + 1}: ${core.percent}% at ${core.mhz} MHz` : `Core ${index + 1}: offline`;
+    }
+    const onlineCores = cores.filter((core) => core.online);
+    const peakClock = onlineCores.length ? Math.max(...onlineCores.map((core) => Number(core.mhz) || 0)) : 0;
+    $('cpu-clock').textContent = tegraLive ? `${onlineCores.length} CORES · ${peakClock} MHz` : 'SYSTEM LOAD';
+    const gpu = tegraLive ? Number(tegra.gpu_percent) : NaN;
+    $('gpu').textContent = Number.isFinite(gpu) ? Math.round(gpu) : '—';
+    $('gpu-meter').style.width = `${Number.isFinite(gpu) ? clamp(gpu, 0, 100) : 0}%`;
+    $('gpu-caption').textContent = tegraLive ? `GPU ${tegra.temperatures_c?.gpu ?? '—'}°C · Live tegrastats` : 'Waiting for tegrastats…';
+    $('memory').textContent = sys.memory.percent;
+    $('memory-detail').textContent = `${sys.memory.used_gb} / ${sys.memory.total_gb} GB`;
+    setRing('memory-ring', sys.memory.percent);
+    $('swap-detail').textContent = tegra.swap ? `SWAP ${tegra.swap.used_mb} / ${tegra.swap.total_mb} MB` : 'SWAP — / — MB';
+    $('disk').textContent = sys.disk_percent;
+    $('disk-detail').textContent = `${sys.disk_free_gb} GB FREE`;
+    setRing('disk-ring', sys.disk_percent);
+    const jetsonPower = sys.jetson_power || {};
+    const powerLive = Boolean(jetsonPower.available);
+    $('jetson-power').textContent = powerLive ? Number(jetsonPower.power_w).toFixed(2) : '—';
+    $('jetson-voltage').textContent = powerLive ? `${Number(jetsonPower.voltage_v).toFixed(3)} V` : '— V';
+    $('jetson-current').textContent = powerLive ? `${Math.round(jetsonPower.current_ma)} mA` : '— mA';
+    const rails = tegra.power_rails || {};
+    $('cpu-gpu-power').textContent = rails.VDD_CPU_GPU_CV ? `${(rails.VDD_CPU_GPU_CV.current_mw / 1000).toFixed(2)} W` : '— W';
+    $('soc-power').textContent = rails.VDD_SOC ? `${(rails.VDD_SOC.current_mw / 1000).toFixed(2)} W` : '— W';
+    const network = data.network || {};
+    const wifi = network.wifi || {};
+    const networkOnline = Boolean(network.online);
+    $('hostname').textContent = (network.hostname || '—').toUpperCase();
+    $('network-state').textContent = networkOnline ? String(network.connection || 'ONLINE').toUpperCase() : 'OFFLINE';
+    $('network-state').style.color = networkOnline ? 'var(--mint)' : 'var(--amber)';
+    $('network-interface').textContent = network.interface || '—';
+    $('network-link').textContent = networkOnline
+      ? `${String(network.connection || 'LINK').toUpperCase()}${network.speed_mbps ? ` · ${network.speed_mbps} Mbps` : ''}`
+      : '—';
+    $('ip').textContent = network.ip || 'Offline';
+    $('wifi-state').textContent = wifi.connected ? 'CONNECTED' : wifi.available ? 'DISCONNECTED' : 'UNAVAILABLE';
+    $('wifi-state').style.color = wifi.connected ? 'var(--mint)' : 'var(--amber)';
+    $('wifi-ssid').textContent = wifi.ssid || '—';
+    const signalPercent = Number(wifi.signal_percent);
+    const signalDbm = Number(wifi.signal_dbm);
+    $('wifi-signal-text').textContent = wifi.connected && Number.isFinite(signalPercent)
+      ? `${Math.round(signalPercent)}%${Number.isFinite(signalDbm) ? ` · ${Math.round(signalDbm)} dBm` : ''}`
+      : '—';
+    $('wifi-signal').dataset.level = wifi.connected && Number.isFinite(signalPercent)
+      ? String(Math.max(1, Math.min(4, Math.ceil(signalPercent / 25))))
+      : '0';
+    $('connectivity-dot').classList.toggle('offline', !networkOnline);
+    $('ros-nodes').textContent = data.ros.nodes;
+    $('ros-state').textContent = data.ros.online ? 'ONLINE' : 'STANDBY';
+    $('ros-state').style.color = data.ros.online ? 'var(--mint)' : 'var(--amber)';
+    $('overall-state').textContent = data.ros.online ? 'SYSTEM READY' : 'SYSTEM STANDBY';
+    $('last-sync').textContent = `SYNC ${new Date(data.timestamp * 1000).toLocaleTimeString([], {hour12:false})}`;
+    updateTelemetry(data.telemetry);
+  } catch (error) {
+    $('overall-state').textContent = 'TELEMETRY OFFLINE';
+    $('last-sync').textContent = 'RECONNECTING…';
+  } finally {
+    refreshButton.classList.remove('loading');
+    refreshButton.disabled = false;
+  }
+}
+
+function initializeDashboard() {
+  document.querySelector('.dashboard').dataset.view = 'overview';
+  document.querySelectorAll('.nav-button').forEach((button) => {
+    button.addEventListener('click', () => {
+      wakePersonality();
+      document.querySelector('.dashboard').dataset.view = button.dataset.view;
+      document.querySelectorAll('.nav-button').forEach((item) => {
+        const active = item === button;
+        item.classList.toggle('active', active);
+        item.setAttribute('aria-pressed', String(active));
+      });
+    });
+  });
+  document.addEventListener('pointerdown', wakePersonality, {passive:true});
+  document.querySelector('.eyes').addEventListener('pointerdown', (event) => {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    pokeEye(event.clientX < bounds.left + bounds.width / 2 ? 'left' : 'right', event);
+  });
+  $('refresh-button').addEventListener('click', refresh);
+  $('exit-button').addEventListener('click', () => $('exit-dialog').showModal());
+  $('cancel-exit').addEventListener('click', () => $('exit-dialog').close());
+  $('exit-dialog').addEventListener('click', (event) => {
+    if (event.target === $('exit-dialog')) $('exit-dialog').close();
+  });
+  $('confirm-exit').addEventListener('click', async () => {
+    $('confirm-exit').disabled = true;
+    $('confirm-exit').textContent = 'EXITING…';
+    try {
+      await fetch('/api/exit', {method:'POST'});
+    } catch (error) {
+      $('exit-dialog').close();
+    }
+  });
+
+  updateClock();
+  refresh();
+  setInterval(updateClock, 1000);
+  setInterval(() => { displayedUptime += 1; $('uptime').textContent = formatUptime(displayedUptime); }, 1000);
+  setInterval(refresh, 5000);
+  setInterval(refreshTelemetry, 750);
+}
+
+if (typeof document !== 'undefined') initializeDashboard();
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    clamp,
+    formatUptime,
+    parseRobotPose: (joints) => {
+      setRobotPose(joints);
+      return [...robotAnimation.target];
+    },
+    randomBetween,
+    showExpression,
+  };
+}

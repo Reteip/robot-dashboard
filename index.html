@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07110f">
+  <title>KruitbosRos · Robot Overview</title>
+  <link rel="stylesheet" href="styles.css?v=dashboard-1.0.0">
+  <link rel="stylesheet" href="status.css?v=dashboard-1.0.0">
+  <link rel="stylesheet" href="eyes.css?v=dashboard-1.0.0">
+</head>
+<body>
+  <main class="dashboard">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="M3 Pro dashboard home">
+        <span class="brand-mark"><i></i><i></i><i></i></span>
+        <span><strong>KRUITBOSROS</strong> / ROBOTICS</span>
+      </a>
+      <div class="system-state">
+        <span class="pulse"></span>
+        <span id="overall-state">SYSTEM READY</span>
+      </div>
+      <div class="header-actions">
+        <button class="icon-button" id="refresh-button" type="button" aria-label="Refresh robot status">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66M20 4v7h-7"/></svg>
+          <span>REFRESH</span>
+        </button>
+        <button class="icon-button exit-button" id="exit-button" type="button" aria-label="Exit dashboard">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H5v14h5M14 8l4 4-4 4m4-4H9"/></svg>
+          <span>EXIT</span>
+        </button>
+        <div class="clock"><strong id="clock">--:--</strong><span id="date">---</span></div>
+      </div>
+    </header>
+
+    <section class="hero">
+      <div class="eyebrow"><span>01</span> UNIT OVERVIEW</div>
+      <h1>Meet <em id="robot-name">KruitbosRos</em></h1>
+      <p class="intro">Autonomous mobile manipulator · edge intelligence platform</p>
+      <div class="identity-line">
+        <span id="robot-serial">JETSON</span><i></i><span>ROS 2 HUMBLE</span><i></i><span>ONLINE</span>
+      </div>
+    </section>
+
+    <section class="content-grid">
+      <article class="robot-stage card">
+        <div class="corner-label">KRUITBOSROS / LIVE</div>
+        <div class="robot-art" aria-label="KruitbosRos animated robot eyes">
+          <div class="robot-face" id="robot-face" data-mood="idle" data-expression="neutral">
+            <div class="face-orbit orbit-one"></div>
+            <div class="face-orbit orbit-two"></div>
+            <div class="face-shell">
+              <div class="eyes">
+                <div class="eye-slot" data-eye="left"><div class="eye eye-left"></div></div>
+                <div class="eye-slot" data-eye="right"><div class="eye eye-right"></div></div>
+              </div>
+            </div>
+            <div class="speech-card" id="speech-card">
+              <div class="speech-wave"><i></i><i></i><i></i><i></i></div>
+              <p id="speech-text">Ready when you are.</p>
+            </div>
+            <div class="face-state"><i></i><span id="face-state-text">READY</span></div>
+          </div>
+          <div class="scan-line"></div>
+          <svg viewBox="0 0 560 460" role="img">
+            <defs>
+              <linearGradient id="metal" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stop-color="#dfe8e3"/><stop offset="1" stop-color="#65736e"/>
+              </linearGradient>
+              <linearGradient id="dark" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#36403d"/><stop offset="1" stop-color="#101715"/>
+              </linearGradient>
+              <filter id="glow"><feGaussianBlur stdDeviation="6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+            </defs>
+            <ellipse cx="278" cy="412" rx="181" ry="23" fill="#0b1512" stroke="#27483b"/>
+            <path d="M157 344h243l37 48-27 25H137l-31-24z" fill="url(#dark)" stroke="#668078" stroke-width="2"/>
+            <circle cx="163" cy="405" r="34" fill="#080c0b" stroke="#82928c" stroke-width="7"/><circle cx="163" cy="405" r="13" fill="#1ddf8d"/>
+            <circle cx="376" cy="405" r="34" fill="#080c0b" stroke="#82928c" stroke-width="7"/><circle cx="376" cy="405" r="13" fill="#1ddf8d"/>
+            <path d="M178 300h187l35 53H151z" fill="url(#metal)" stroke="#e7f1ed" stroke-width="2"/>
+            <rect x="213" y="333" width="100" height="31" rx="7" fill="#111a17"/><text x="263" y="354" text-anchor="middle" fill="#1ddf8d" font-family="monospace" font-size="13">M3 PRO</text>
+            <path d="M249 301l10-89h41l15 89z" fill="url(#dark)" stroke="#a7b6b0" stroke-width="2"/>
+            <circle cx="280" cy="208" r="32" fill="#15201d" stroke="#ccd9d4" stroke-width="8"/><circle cx="280" cy="208" r="8" fill="#1ddf8d"/>
+            <g id="robot-joint-1" class="articulated-joint">
+              <path d="M280 208v-25" fill="none" stroke="#1ddf8d" stroke-width="4" stroke-linecap="round" filter="url(#glow)"/>
+            </g>
+            <g id="robot-joint-2" class="articulated-joint">
+              <path d="M290 180l49-93 31 17-54 100z" fill="url(#metal)" stroke="#eef7f3" stroke-width="2"/>
+              <circle cx="354" cy="97" r="26" fill="#18201e" stroke="#cbd8d3" stroke-width="8"/>
+              <g id="robot-joint-3" class="articulated-joint">
+                <path d="M374 84l64 40-19 34-74-42z" fill="url(#metal)" stroke="#eef7f3" stroke-width="2"/>
+                <circle cx="430" cy="142" r="25" fill="#18201e" stroke="#cbd8d3" stroke-width="8"/>
+                <g id="robot-joint-4" class="articulated-joint">
+                  <path d="M446 125l35-31 24 26-38 39z" fill="url(#dark)" stroke="#bfcac6" stroke-width="2"/>
+                  <g id="robot-joint-5" class="articulated-joint">
+                    <path d="M479 92l22-16 14 17-22 19-15-5z" fill="#aebdb7"/>
+                    <g id="robot-claw-upper" class="articulated-joint">
+                      <path d="M500 80l16-14 8 9-17 17z" fill="#d5e0dc"/>
+                    </g>
+                    <g id="robot-claw-lower" class="articulated-joint">
+                      <path d="M501 103l23 10-5 12-23-13z" fill="#aebdb7"/>
+                    </g>
+                    <circle cx="516" cy="68" r="6" fill="#1ddf8d" filter="url(#glow)"/>
+                  </g>
+                </g>
+              </g>
+            </g>
+          </svg>
+        </div>
+        <div class="stage-stats">
+          <div><small>BATTERY</small><strong id="overview-battery">—%</strong></div>
+          <div><small>BASE SPEED</small><strong id="overview-speed">— m/s</strong></div>
+          <div><small>ARM</small><strong id="overview-arm">WAITING</strong></div>
+        </div>
+      </article>
+
+      <div class="metrics">
+        <article class="card metric-card temperature">
+          <div class="card-heading"><span>CORE TEMP</span><span class="tag">LIVE</span></div>
+          <div class="metric-value"><strong id="temperature">--</strong><span>°C</span></div>
+          <div class="meter"><i id="temp-meter"></i></div>
+          <p id="temp-caption">Reading thermal array…</p>
+        </article>
+
+        <article class="card metric-card cpu-card">
+          <div class="card-heading"><span>CPU LOAD</span><span id="cpu-clock">6 CORES</span></div>
+          <div class="metric-value"><strong id="cpu">--</strong><span>%</span></div>
+          <div class="meter"><i id="cpu-meter"></i></div>
+          <div class="core-strip" aria-label="CPU core utilization">
+            <i id="core-1"><b></b></i><i id="core-2"><b></b></i><i id="core-3"><b></b></i>
+            <i id="core-4"><b></b></i><i id="core-5"><b></b></i><i id="core-6"><b></b></i>
+          </div>
+        </article>
+
+        <article class="card metric-card gpu-card">
+          <div class="card-heading"><span>GPU LOAD</span><span>GR3D</span></div>
+          <div class="metric-value"><strong id="gpu">--</strong><span>%</span></div>
+          <div class="meter"><i id="gpu-meter"></i></div>
+          <p id="gpu-caption">Waiting for tegrastats…</p>
+        </article>
+
+        <article class="card compact-card memory-card">
+          <div class="card-heading"><span>MEMORY</span><span id="memory-detail">-- / -- GB</span></div>
+          <div class="ring" id="memory-ring"><strong id="memory">--</strong><span>%</span></div>
+          <p id="swap-detail">SWAP — / — MB</p>
+        </article>
+
+        <article class="card metric-card power-card">
+          <div class="card-heading"><span>JETSON POWER</span><span>INA3221 · VDD_IN</span></div>
+          <div class="metric-value"><strong id="jetson-power">--</strong><span>W</span></div>
+          <div class="power-details">
+            <div><small>INPUT</small><b id="jetson-voltage">— V</b></div>
+            <div><small>CURRENT</small><b id="jetson-current">— mA</b></div>
+            <div><small>CPU/GPU/CV</small><b id="cpu-gpu-power">— W</b></div>
+            <div><small>SOC</small><b id="soc-power">— W</b></div>
+          </div>
+        </article>
+
+        <article class="card compact-card storage-card">
+          <div class="card-heading"><span>STORAGE</span><span id="disk-detail">-- GB FREE</span></div>
+          <div class="ring" id="disk-ring"><strong id="disk">--</strong><span>%</span></div>
+        </article>
+      </div>
+
+      <aside class="side-stack">
+        <article class="card connectivity">
+          <div class="card-heading"><span>NETWORK &amp; WI-FI</span><span class="status-dot" id="connectivity-dot"></span></div>
+          <dl>
+            <div><dt>HOST</dt><dd id="hostname">—</dd></div>
+            <div><dt>NETWORK</dt><dd><b id="network-state">CHECKING</b></dd></div>
+            <div><dt>INTERFACE</dt><dd id="network-interface">—</dd></div>
+            <div><dt>LINK</dt><dd id="network-link">—</dd></div>
+            <div><dt>IP ADDRESS</dt><dd id="ip">—</dd></div>
+            <div><dt>WI-FI</dt><dd><b id="wifi-state">CHECKING</b></dd></div>
+            <div><dt>SSID</dt><dd id="wifi-ssid">—</dd></div>
+            <div><dt>SIGNAL</dt><dd id="wifi-signal" class="signal-readout" data-level="0"><span id="wifi-signal-text">—</span><i aria-hidden="true"><b></b><b></b><b></b><b></b></i></dd></div>
+            <div><dt>ROS GRAPH</dt><dd><b id="ros-state">CHECKING</b></dd></div>
+            <div><dt>ROS NODES</dt><dd id="ros-nodes">—</dd></div>
+          </dl>
+        </article>
+        <article class="card runtime">
+          <div class="card-heading"><span>MISSION TIME</span><span>UPTIME</span></div>
+          <strong id="uptime">00:00:00</strong>
+          <p>Continuous system runtime</p>
+        </article>
+        <article class="card software">
+          <div class="card-heading"><span>SOFTWARE</span><span>BUILD</span></div>
+          <p id="software">Loading version information…</p>
+        </article>
+      </aside>
+
+      <section class="motion-stack" aria-label="Live robot motion telemetry">
+        <article class="card telemetry-card joints-card">
+          <div class="card-heading"><span>ARM JOINTS</span><span class="tag" id="joint-status">WAITING</span></div>
+          <div class="joint-grid">
+            <div><small>J1 / BASE</small><strong id="joint-1">—</strong><span>°</span></div>
+            <div><small>J2 / SHOULDER</small><strong id="joint-2">—</strong><span>°</span></div>
+            <div><small>J3 / ELBOW</small><strong id="joint-3">—</strong><span>°</span></div>
+            <div><small>J4 / WRIST</small><strong id="joint-4">—</strong><span>°</span></div>
+            <div><small>J5 / ROTATE</small><strong id="joint-5">—</strong><span>°</span></div>
+            <div><small>J6 / GRIPPER</small><strong id="joint-6">—</strong><span>°</span></div>
+          </div>
+        </article>
+
+        <article class="card telemetry-card pose-card">
+          <div class="card-heading"><span>END EFFECTOR POSE</span><span>BASE → ARM5</span></div>
+          <div class="pose-grid">
+            <div><small>X</small><strong id="pose-x">—</strong><span>m</span></div>
+            <div><small>Y</small><strong id="pose-y">—</strong><span>m</span></div>
+            <div><small>Z</small><strong id="pose-z">—</strong><span>m</span></div>
+            <div><small>ROLL</small><strong id="pose-roll">—</strong><span>°</span></div>
+            <div><small>PITCH</small><strong id="pose-pitch">—</strong><span>°</span></div>
+            <div><small>YAW</small><strong id="pose-yaw">—</strong><span>°</span></div>
+          </div>
+        </article>
+
+        <article class="card telemetry-card drive-card">
+          <div class="card-heading"><span>BASE MOTION</span><span>ODOMETRY</span></div>
+          <div class="drive-values">
+            <div><small>LINEAR SPEED</small><strong id="linear-speed">—</strong><span>m/s</span></div>
+            <div><small>TURN RATE</small><strong id="angular-speed">—</strong><span>°/s</span></div>
+          </div>
+        </article>
+
+        <article class="card telemetry-card battery-card">
+          <div class="card-heading"><span>BATTERY</span><span>3S PACK · EST.</span></div>
+          <div class="battery-reading"><strong id="battery-percent">—</strong><span>%</span><b id="battery-voltage">— V</b></div>
+          <div class="battery-track"><i id="battery-meter"></i></div>
+          <p id="battery-caption">Waiting for /battery</p>
+        </article>
+      </section>
+    </section>
+
+    <nav class="touch-nav" aria-label="Dashboard sections">
+      <button class="nav-button active" type="button" data-view="overview" aria-pressed="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="7" width="8" height="7" rx="3.5"/><rect x="14" y="7" width="8" height="7" rx="3.5"/></svg>
+        <span>EYES</span>
+      </button>
+      <button class="nav-button" type="button" data-view="status" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+        <span>ROBOT STATUS</span>
+      </button>
+    </nav>
+
+    <footer>
+      <span>KRUITBOSROS / STATUS CONSOLE</span>
+      <span class="shortcut">TOUCH NAVIGATION READY</span>
+      <span id="last-sync">WAITING FOR TELEMETRY</span>
+    </footer>
+  </main>
+  <dialog id="exit-dialog" aria-labelledby="exit-title">
+    <div class="dialog-icon">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 5H5v14h5M14 8l4 4-4 4m4-4H9"/></svg>
+    </div>
+    <h2 id="exit-title">Exit dashboard?</h2>
+    <p>This returns you to the desktop. Robot services will continue running.</p>
+    <div class="dialog-actions">
+      <button id="cancel-exit" type="button">CANCEL</button>
+      <button id="confirm-exit" type="button">EXIT TO DESKTOP</button>
+    </div>
+  </dialog>
+  <script src="app.js?v=dashboard-1.0.0"></script>
+</body>
+</html>
