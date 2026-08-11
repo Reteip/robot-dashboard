@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 STARTED = time.monotonic()
-DASHBOARD_VERSION = "dashboard-1.4.34"
+DASHBOARD_VERSION = "dashboard-1.4.35"
 
 
 def read_text(path: str, default: str = "") -> str:
@@ -354,6 +354,7 @@ def robot_telemetry() -> dict[str, object]:
         "command": {"available": False, "sequence": 0, "received": 0, "active": False},
         "battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
         "speech": {"available": False, "text": "", "speaking": False, "started": 0},
+        "mood": {"available": False, "name": "default", "sequence": 0, "received": 0},
     }
     try:
         data = json.loads(Path("/tmp/m3-dashboard-telemetry.json").read_text(encoding="utf-8"))

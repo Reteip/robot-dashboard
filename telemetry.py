@@ -56,7 +56,7 @@ class TelemetryNode(Node):
     def __init__(self) -> None:
         super().__init__("m3_dashboard_telemetry")
         self.data: dict[str, object] = {
-            "collector_version": 4,
+            "collector_version": 5,
             "updated": 0,
             "joints": {"available": False, "values": []},
             "end_effector": {"available": False, "frame": "arm5"},
@@ -67,6 +67,7 @@ class TelemetryNode(Node):
             },
             "battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
             "speech": {"available": True, "text": "", "speaking": False, "started": 0},
+            "mood": {"available": False, "name": "default", "sequence": 0, "received": 0},
         }
         self.tf_buffer = Buffer(cache_time=Duration(seconds=5))
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -75,6 +76,7 @@ class TelemetryNode(Node):
         self.create_subscription(Twist, "/cmd_vel", self.on_command, 10)
         self.create_subscription(Float32, "/battery", self.on_battery, 10)
         self.create_subscription(String, "/tts", self.on_speech, 10)
+        self.create_subscription(String, "/robot_mood", self.on_mood, 10)
         self.create_timer(0.25, self.update_transform)
         # A short cache interval lets the display react promptly without coupling
         # its animation frame rate to ROS callback timing.
@@ -132,6 +134,22 @@ class TelemetryNode(Node):
             "speaking": bool(text),
             "started": now,
             "speaking_until": now + duration,
+        }
+        self.touch()
+
+    def on_mood(self, message: String) -> None:
+        name = message.data.strip().lower().replace("_", "-")
+        allowed = {"default", "happy", "tired", "angry", "laugh", "confused", "blink"}
+        if name not in allowed:
+            self.get_logger().warning(f"Ignoring unknown robot mood: {name}")
+            return
+        previous = self.data.get("mood", {})
+        sequence = int(previous.get("sequence", 0)) + 1 if isinstance(previous, dict) else 1
+        self.data["mood"] = {
+            "available": True,
+            "name": name,
+            "sequence": sequence,
+            "received": time.time(),
         }
         self.touch()
 

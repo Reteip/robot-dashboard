@@ -24,7 +24,7 @@ if pgrep -f "[p]ython3 ${DASHBOARD_DIR}/kiosk.py" >/dev/null 2>&1; then
 fi
 
 if pgrep -f "[p]ython3 ${DASHBOARD_DIR}/telemetry.py" >/dev/null 2>&1 && \
-   ! grep -q '"collector_version":3' /tmp/m3-dashboard-telemetry.json 2>/dev/null; then
+   ! grep -q '"collector_version":5' /tmp/m3-dashboard-telemetry.json 2>/dev/null; then
   pkill -f "[p]ython3 ${DASHBOARD_DIR}/telemetry.py" >/dev/null 2>&1 || true
   sleep 1
 fi
@@ -36,7 +36,7 @@ fi
 # Restart the local server whenever its loaded code predates this UI build.
 if curl --silent --fail "${DASHBOARD_URL}/api/status" >/dev/null 2>&1; then
   loaded_version=$(curl --silent --fail "${DASHBOARD_URL}/api/version" 2>/dev/null || true)
-  if [ "${loaded_version}" != "dashboard-1.4.34" ]; then
+  if [ "${loaded_version}" != "dashboard-1.4.35" ]; then
     pkill -f "[p]ython3 ${DASHBOARD_DIR}/server.py" >/dev/null 2>&1 || true
     sleep 1
   fi

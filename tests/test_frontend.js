@@ -32,7 +32,7 @@ const face = {dataset: {}};
 showExpression(face, 'happy', 500, 1000);
 assert.equal(face.dataset.expression, 'happy');
 
-assert.equal(assetUrl('assets/example.png'), 'assets/example.png?v=dashboard-1.4.34');
+assert.equal(assetUrl('assets/example.png'), 'assets/example.png?v=dashboard-1.4.35');
 assert.equal(CRT_SPRITES.statusPressed, 'assets/crt-button-status-pressed.png');
 assert.equal(CRT_SPRITES.batteryKnob, 'assets/crt-battery-knob.png');
 
@@ -42,8 +42,8 @@ global.Image = class {
 };
 assert.equal(preloadSpriteAssets(['assets/a.png', 'assets/b.png']), 2);
 assert.deepEqual(preloaded, [
-  'assets/a.png?v=dashboard-1.4.34',
-  'assets/b.png?v=dashboard-1.4.34',
+  'assets/a.png?v=dashboard-1.4.35',
+  'assets/b.png?v=dashboard-1.4.35',
 ]);
 delete global.Image;
 

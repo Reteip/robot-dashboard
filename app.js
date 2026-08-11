@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const ASSET_VERSION = 'dashboard-1.4.34';
+const ASSET_VERSION = 'dashboard-1.4.35';
 const CRT_SPRITES = Object.freeze({
   powerAwake: 'assets/crt-button-power-awake.png',
   powerSleep: 'assets/crt-button-power-sleep.png',
@@ -119,6 +119,7 @@ const personality = {
   gazeIndex: 0,
   lastCommandSequence: 0,
   commandHappyUntil: 0,
+  lastMoodSequence: 0,
   ignoreEyeClickUntil: 0,
 };
 
@@ -177,6 +178,12 @@ function updateExpression(face, mood, now, angular = 0) {
     showExpression(face, 'excited');
   } else if (mood === 'command') {
     showExpression(face, 'happy');
+  } else if (mood === 'happy') {
+    showExpression(face, 'happy');
+  } else if (mood === 'tired') {
+    showExpression(face, 'tired');
+  } else if (mood === 'angry') {
+    showExpression(face, 'angry');
   } else if (mood === 'arm') {
     showExpression(face, 'excited');
   } else if (mood === 'wondering') {
@@ -270,6 +277,7 @@ function updatePersonality(telemetry) {
   const battery = telemetry?.battery;
   const speech = telemetry?.speech;
   const command = telemetry?.command;
+  const moodCommand = telemetry?.mood;
   const pose = telemetry?.end_effector;
   const now = Date.now();
   const speaking = live && Boolean(speech?.speaking && speech?.text);
@@ -284,7 +292,18 @@ function updatePersonality(telemetry) {
   }
   const commandRecent = live && Number(command?.received) > 0 && now / 1000 - Number(command.received) < 1.2;
   const commandHappy = commandRecent && now < personality.commandHappyUntil;
-  const active = speaking || moving || armMoving || commandRecent;
+  const moodName = moodCommand?.available ? String(moodCommand.name || 'default') : 'default';
+  const moodSequence = Number(moodCommand?.sequence) || 0;
+  if (moodSequence && moodSequence !== personality.lastMoodSequence) {
+    personality.lastMoodSequence = moodSequence;
+    const oneShots = {laugh: 850, confused: 650, blink: 440};
+    if (oneShots[moodName]) {
+      personality.manualExpressionUntil = now + oneShots[moodName];
+      showExpression(face, moodName, oneShots[moodName], now);
+    }
+  }
+  const commandedMood = ['happy', 'tired', 'angry'].includes(moodName) ? moodName : null;
+  const active = speaking || moving || armMoving || commandRecent || Boolean(commandedMood);
   if (active) personality.lastActivityAt = now;
   const inactiveFor = now - personality.lastActivityAt;
   const lowBattery = live && battery?.available && Number(battery.percent) <= 20;
@@ -305,6 +324,10 @@ function updatePersonality(telemetry) {
     mood = 'moving'; state = 'IN MOTION'; message = Math.abs(angular) > 5 ? 'Turning—wheee!' : 'On my way!';
   } else if (armMoving) {
     mood = 'arm'; state = 'ARM IN MOTION'; message = 'Careful—precision work.';
+  } else if (commandedMood) {
+    mood = commandedMood;
+    state = `MOOD · ${commandedMood.toUpperCase()}`;
+    message = commandedMood === 'happy' ? 'Feeling happy!' : commandedMood === 'tired' ? 'Taking it easy.' : 'Angry mood selected.';
   } else if (commandHappy) {
     mood = 'command'; state = 'COMMAND RECEIVED'; message = 'Got it!';
   } else if (inactiveFor >= 120000) {

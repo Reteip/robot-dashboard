@@ -12,6 +12,28 @@ A fullscreen, touch-friendly status and expression dashboard for the KruitbosRos
 - Two large touch targets: **Eyes** and **Robot Status**
 - Fixed fullscreen layout with no scrolling
 
+## RoboEyes-compatible moods
+
+The face supports the four core [FluxGarage RoboEyes](https://github.com/FluxGarage/RoboEyes)
+moods plus its main one-shot animations. Persistent moods remain active until
+`default` is published; Angry is never selected randomly.
+
+| ROS `/robot_mood` value | Behavior |
+| --- | --- |
+| `default` | Neutral rounded eyes, auto-blink, idle gaze and edge curiosity |
+| `happy` | Raised, smiling lower eyelids |
+| `tired` | Drooping outer eyelids |
+| `angry` | Inward-sloping eyelids; explicit command only |
+| `laugh` | One-shot happy vertical shake |
+| `confused` | One-shot horizontal shake |
+| `blink` | One-shot two-eye blink |
+
+For example:
+
+```sh
+ros2 topic pub --once /robot_mood std_msgs/msg/String "{data: happy}"
+```
+
 ## Start
 
 ```sh

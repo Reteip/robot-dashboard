@@ -36,6 +36,27 @@ class TelemetryMathTests(unittest.TestCase):
         self.assertTrue(collector.data["command"]["active"])
         self.assertEqual(collector.data["command"]["linear_x"], 0.25)
 
+    def test_roboeyes_mood_command_is_recorded(self):
+        class Logger:
+            def warning(self, _message):
+                raise AssertionError("valid mood was rejected")
+
+        class Collector:
+            data = {"mood": {"sequence": 2}}
+
+            def touch(self):
+                self.touched = True
+
+            def get_logger(self):
+                return Logger()
+
+        collector = Collector()
+        message = telemetry.String(data="tired")
+        telemetry.TelemetryNode.on_mood(collector, message)
+        self.assertTrue(collector.touched)
+        self.assertEqual(collector.data["mood"]["name"], "tired")
+        self.assertEqual(collector.data["mood"]["sequence"], 3)
+
 
 class ServerParsingTests(unittest.TestCase):
     def test_parse_tegrastats_complete_sample(self):
