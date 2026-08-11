@@ -129,6 +129,24 @@ def dim_button(image: Image.Image, brightness: float = 0.58, saturation: float =
     return result
 
 
+def pressed_button_image(image: Image.Image, mask: Image.Image) -> Image.Image:
+    """Bake a depressed physical state into a control sprite without moving it."""
+    result = dim_button(image, 0.52, 0.56)
+    width, height = result.size
+    shade = Image.new("RGBA", result.size, (0, 0, 0, 0))
+    shade_pixels = shade.load()
+    for y in range(height):
+        vertical = 1 - y / max(1, height - 1)
+        for x in range(width):
+            edge = max(0, 1 - min(x, width - 1 - x, y, height - 1 - y) / max(1, min(width, height) * 0.24))
+            alpha = int(18 + 50 * vertical + 58 * edge)
+            shade_pixels[x, y] = (0, 3, 6, alpha)
+    shade = shade.filter(ImageFilter.GaussianBlur(0.7))
+    result.alpha_composite(clip_to_mask(shade, mask))
+
+    return result
+
+
 def label_font(size: int) -> ImageFont.ImageFont:
     if TEXT_FONT.exists():
         return ImageFont.truetype(str(TEXT_FONT), size)
@@ -206,18 +224,25 @@ def draw_baked_button_label(
 
 
 def power_sleep_image(power: Image.Image) -> Image.Image:
+    """Turn the power lamp off without painting a new rectangular plate."""
     result = power.copy()
-    layer = Image.new("RGBA", result.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
     local = (
         POWER_LIGHT_BOX[0] - POWER_BUTTON_BOX[0],
         POWER_LIGHT_BOX[1] - POWER_BUTTON_BOX[1],
         POWER_LIGHT_BOX[2] - POWER_BUTTON_BOX[0],
         POWER_LIGHT_BOX[3] - POWER_BUTTON_BOX[1],
     )
-    draw.rounded_rectangle(local, radius=7, fill=(3, 8, 12, 238))
-    draw.rounded_rectangle((local[0] + 12, local[1] + 12, local[2] - 12, local[3] - 12), radius=3, fill=(7, 16, 22, 246))
-    result.alpha_composite(layer)
+
+    lamp_signal = cyan_label_mask(power, local)
+    muted_lamp = lamp_signal.filter(ImageFilter.MaxFilter(15)).filter(ImageFilter.GaussianBlur(2.2))
+    blocker = Image.new("RGBA", result.size, (0, 5, 9, 0))
+    blocker.putalpha(muted_lamp.point(lambda value: min(235, int(value * 1.18))))
+    result.alpha_composite(blocker)
+
+    lens = Image.new("RGBA", result.size, (0, 0, 0, 0))
+    lens_draw = ImageDraw.Draw(lens)
+    lens_draw.rounded_rectangle((local[0] + 18, local[1] + 17, local[2] - 18, local[3] - 18), radius=3, fill=(8, 18, 24, 118))
+    result.alpha_composite(lens)
     return result
 
 
@@ -228,21 +253,21 @@ def save_button_states(source: Image.Image) -> None:
     power = apply_alpha(source.crop(power_box), power_mask)
     power.save(ASSETS / "crt-button-power-awake.png", optimize=True)
     power_sleep_image(power).save(ASSETS / "crt-button-power-sleep.png", optimize=True)
-    dim_button(power, 0.48, 0.55).save(ASSETS / "crt-button-power-pressed.png", optimize=True)
+    pressed_button_image(power, power_mask).save(ASSETS / "crt-button-power-pressed.png", optimize=True)
 
     eyes_box, eyes_mask = masks["eyes"]
     eyes = apply_alpha(source.crop(eyes_box), eyes_mask)
     eyes_panel = (36, 18, 216, 73)
     eyes_clean = erase_source_label(eyes, eyes_panel)
-    draw_baked_button_label(eyes_clean, "[o_o]", eyes_panel, 31, glow=True, y_shift=10).save(ASSETS / "crt-button-eyes-unpressed.png", optimize=True)
-    draw_baked_button_label(dim_button(eyes_clean, 0.48, 0.54), "[o_o]", eyes_panel, 31, glow=False, y_shift=10).save(ASSETS / "crt-button-eyes-pressed.png", optimize=True)
+    clip_to_mask(draw_baked_button_label(eyes_clean, "[o_o]", eyes_panel, 31, glow=True, y_shift=10), eyes_mask).save(ASSETS / "crt-button-eyes-unpressed.png", optimize=True)
+    clip_to_mask(draw_baked_button_label(pressed_button_image(eyes_clean, eyes_mask), "[o_o]", eyes_panel, 31, glow=False, y_shift=10), eyes_mask).save(ASSETS / "crt-button-eyes-pressed.png", optimize=True)
 
     status_box, status_mask = masks["status"]
     status = apply_alpha(source.crop(status_box), status_mask)
     status_panel = (47, 18, 231, 73)
     status_clean = erase_source_label(status, status_panel)
-    draw_baked_button_label(status_clean, "[|=|]", status_panel, 31, glow=True, y_shift=10).save(ASSETS / "crt-button-status-unpressed.png", optimize=True)
-    draw_baked_button_label(dim_button(status_clean, 0.48, 0.54), "[|=|]", status_panel, 31, glow=False, y_shift=10).save(ASSETS / "crt-button-status-pressed.png", optimize=True)
+    clip_to_mask(draw_baked_button_label(status_clean, "[|=|]", status_panel, 31, glow=True, y_shift=10), status_mask).save(ASSETS / "crt-button-status-unpressed.png", optimize=True)
+    clip_to_mask(draw_baked_button_label(pressed_button_image(status_clean, status_mask), "[|=|]", status_panel, 31, glow=False, y_shift=10), status_mask).save(ASSETS / "crt-button-status-pressed.png", optimize=True)
 
 
 def arc_points(

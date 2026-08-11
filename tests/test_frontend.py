@@ -4,7 +4,7 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -90,9 +90,12 @@ class FrontendContractTests(unittest.TestCase):
 
     def test_power_button_controls_eye_sleep(self):
         self.assertIn("setEyesSleeping", self.app)
+        self.assertIn("setPowerSprite", self.app)
         self.assertIn("dataset.eyesPower", self.app)
         self.assertIn("eyesSleeping", self.app)
-        self.assertIn('data-eyes-power="sleep"', self.css)
+        self.assertIn("assets/crt-button-power-awake.png", self.app)
+        self.assertIn("assets/crt-button-power-sleep.png", self.app)
+        self.assertIn("assets/crt-button-power-pressed.png", self.app)
         self.assertIn("Wake eyes", self.app)
         self.assertIn("Put eyes to sleep", self.app)
 
@@ -112,7 +115,30 @@ class FrontendContractTests(unittest.TestCase):
         self.assertRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.touch-nav\s*\{[^}]*z-index:10000")
         self.assertRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.touch-nav\s*\{[^}]*background:transparent")
         self.assertNotRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.nav-button\[data-view=\"status\"\]:active\s*\{[^}]*transform")
-        self.assertNotRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.crt-power:active\s*\{[^}]*transform")
+        self.assertNotIn(".crt-power:active", self.css)
+
+    def test_crt_controls_are_sprite_images_not_painted_hit_areas(self):
+        self.assertIn("crt-control-sprites", self.html)
+        self.assertIn("crt-power-sprite", self.parser.ids)
+        self.assertIn("crt-eyes-sprite", self.parser.ids)
+        self.assertIn("crt-status-sprite", self.parser.ids)
+        self.assertIn("battery-knob", self.parser.ids)
+        self.assertIn("crt-hit-area crt-power-hit", self.html)
+        self.assertRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.crt-control-sprites\s*\{[^}]*pointer-events:none")
+        self.assertRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.crt-hit-area\s*\{[^}]*background:transparent")
+        self.assertIn('rel="preload" as="image" href="assets/crt-button-status-pressed.png?v=dashboard-1.4.28"', self.html)
+        self.assertIn("--crt-power-x:8.8541667vw", self.css)
+        self.assertIn("--crt-status-w:14.1145833vw", self.css)
+        self.assertIn("contain:layout paint size style", self.css)
+        self.assertIn("clip-path:inset(10% 9% 4% 11% round 12%)", self.css)
+        self.assertIn("clip-path:polygon(2% 16%,97% 7%,100% 93%,1% 99%,0 28%)", self.css)
+        self.assertRegex(
+            self.css,
+            r"\.dashboard\[data-view=\"overview\"\] \.nav-button\[data-view=\"status\"\]\s*\{[^}]*background:transparent",
+        )
+        self.assertNotRegex(self.css, r"\.crt-power[^{}]*\{[^}]*crt-button")
+        self.assertNotRegex(self.css, r"\.crt-knob[^{}]*\{[^}]*battery-knob")
+        self.assertNotRegex(self.css, r"\.nav-button\[data-view=\"status\"\][^{}]*\{[^}]*crt-button")
 
     def test_crt_reference_overlay_asset_exists(self):
         overlay = ROOT / "assets" / "crt-reference-overlay.png"
@@ -126,17 +152,18 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("assets/crt-reference-overlay.png", self.css)
         self.assertIn("assets/crt-screen-texture.png", self.css)
         self.assertIn("assets/crt-eye-mask.png", self.css)
-        self.assertIn("assets/crt-button-eyes-unpressed.png", self.css)
-        self.assertIn("assets/crt-button-eyes-pressed.png", self.css)
-        self.assertIn("assets/crt-button-status-unpressed.png", self.css)
-        self.assertIn("assets/crt-button-status-pressed.png", self.css)
-        self.assertIn("assets/crt-button-power-awake.png", self.css)
-        self.assertIn("assets/crt-button-power-sleep.png", self.css)
-        self.assertIn("assets/crt-button-power-pressed.png", self.css)
-        self.assertIn("assets/battery-knob/battery-000.png", self.css)
-        self.assertIn("assets/crt-button-eyes-unpressed.png?v=dashboard-1.4.27", self.css)
-        self.assertIn("assets/battery-knob/battery-000.png?v=dashboard-1.4.27", self.css)
-        self.assertIn("assets/crt-reference-overlay.png?v=dashboard-1.4.27", self.css)
+        sprite_sources = self.html + "\n" + self.app
+        self.assertIn("assets/crt-button-eyes-unpressed.png", sprite_sources)
+        self.assertIn("assets/crt-button-eyes-pressed.png", sprite_sources)
+        self.assertIn("assets/crt-button-status-unpressed.png", sprite_sources)
+        self.assertIn("assets/crt-button-status-pressed.png", sprite_sources)
+        self.assertIn("assets/crt-button-power-awake.png", sprite_sources)
+        self.assertIn("assets/crt-button-power-sleep.png", sprite_sources)
+        self.assertIn("assets/crt-button-power-pressed.png", sprite_sources)
+        self.assertIn("assets/battery-knob/battery-000.png", sprite_sources)
+        self.assertIn("assets/crt-button-eyes-unpressed.png?v=dashboard-1.4.28", self.html)
+        self.assertIn("assets/battery-knob/battery-000.png?v=dashboard-1.4.28", self.html)
+        self.assertIn("assets/crt-reference-overlay.png?v=dashboard-1.4.28", self.css)
         self.assertIn('data-expression="wide"', self.css)
         self.assertIn('data-expression="curious-left"', self.css)
         self.assertIn("--crt-screen-left:5.156vw", self.css)
@@ -160,6 +187,7 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("BATTERY_KNOB_BOX", asset_builder)
         self.assertIn("draw_baked_button_label", asset_builder)
         self.assertIn("erase_source_label", asset_builder)
+        self.assertIn("pressed_button_image", asset_builder)
         self.assertEqual(self._png_info(overlay), (1920, 1080, 6))
         self.assertEqual(self._png_info(texture), (1722, 768, 6))
         self.assertEqual(self._png_info(mask), (128, 104, 0))
@@ -194,12 +222,30 @@ class FrontendContractTests(unittest.TestCase):
         screen_alpha = overlay.crop((99, 90, 1821, 858)).getchannel("A")
         self.assertEqual(screen_alpha.getextrema()[0], 0)
 
+    def test_power_sleep_sprite_only_mutes_lamp(self):
+        awake = Image.open(ROOT / "assets" / "crt-button-power-awake.png").convert("RGBA")
+        sleep = Image.open(ROOT / "assets" / "crt-button-power-sleep.png").convert("RGBA")
+        self.assertEqual(awake.getchannel("A").tobytes(), sleep.getchannel("A").tobytes())
+        diff = ImageChops.difference(awake, sleep).convert("L")
+        changed = diff.point(lambda value: 255 if value > 18 else 0)
+        bbox = changed.getbbox()
+        self.assertIsNotNone(bbox)
+        x1, y1, x2, y2 = bbox
+        self.assertGreaterEqual(x1, 35)
+        self.assertGreaterEqual(y1, 35)
+        self.assertLessEqual(x2, 100)
+        self.assertLessEqual(y2, 100)
+        self.assertLess(sum(1 for value in changed.getdata() if value), 2200)
+
     def test_battery_display_keeps_last_known_value(self):
-        self.assertIn("const ASSET_VERSION = 'dashboard-1.4.27'", self.app)
+        self.assertIn("const ASSET_VERSION = 'dashboard-1.4.28'", self.app)
         self.assertIn("let lastBatteryPercent = null", self.app)
         self.assertIn("let lastBatteryVoltage = null", self.app)
         self.assertIn("Showing last battery estimate", self.app)
-        self.assertIn("battery-${String(pct).padStart(3, '0')}.png?v=${ASSET_VERSION}", self.app)
+        self.assertIn("setSpriteSource('battery-knob'", self.app)
+        self.assertIn("preloadSpriteAssets", self.app)
+        self.assertIn("battery-${String(pct).padStart(3, '0')}.png", self.app)
+        self.assertNotIn("style.backgroundImage", self.app)
         self.assertNotIn("setBatteryKnob(battery?.available ? battery.percent : 0)", self.app)
 
     def _png_info(self, path):
@@ -211,7 +257,7 @@ class FrontendContractTests(unittest.TestCase):
         return width, height, color_type
 
     def test_cache_version_is_consistent(self):
-        version = "dashboard-1.4.27"
+        version = "dashboard-1.4.28"
         files = ["index.html", "server.py", "kiosk.py", "launch-dashboard.sh"]
         for name in files:
             self.assertIn(version, (ROOT / name).read_text(encoding="utf-8"), name)

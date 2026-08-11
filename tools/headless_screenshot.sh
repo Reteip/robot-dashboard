@@ -67,5 +67,7 @@ Notes:
   - Snap Chromium may fail inside containers because snap-confine needs host capabilities.
   - Native apt Chromium/Chrome headless is preferred for screenshots.
   - Xvfb can run tests/visual_probe.py and write a screenshot without a physical display.
+  - For a no-display CRT control artifact check, run:
+      python3 tools/verify_crt_composition.py --out /tmp/robot-dashboard-crt-controls.png
 EOF
 exit 77

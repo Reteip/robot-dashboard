@@ -6,12 +6,14 @@ Use this note when changing the Eyes CRT screen, the CRT cabinet overlay, the ey
 
 The Eyes view is made from four visual layers:
 
-1. Live HTML/CSS eyes and console controls.
+1. Live HTML/CSS eyes.
 2. Generated CRT screen textures and eye mask assets in `assets/`.
-3. Separate generated button-state images for the CRT controls.
+3. Separate generated button-state images rendered as visual-only `<img>` sprites for the CRT controls.
 4. `assets/crt-reference-overlay.png`, a photo-derived cabinet/glass overlay generated from the supplied reference image, with transparent holes for the screen and controls.
 
-The overlay is not interactive UI. Treat it as cabinet/glass dressing only. The visible CRT buttons should come from separate PNG state assets placed behind matching transparent holes in the overlay. Do not render visible button text with CSS/HTML.
+The overlay is not interactive UI. Treat it as cabinet/glass dressing only. The visible CRT buttons should come from separate PNG state assets placed behind matching transparent holes in the overlay. The actual HTML buttons in the Eyes view are invisible hit areas only; do not let them paint text, rings, backgrounds, borders, shadows, or active-state transforms.
+
+The control coordinates are expressed once in `eyes.css` as reference-derived CSS variables from the 1920×1080 CRT artwork. The same coordinates place the visual sprites and their transparent hit areas. Static control sprites are preloaded in `index.html` and `app.js`; JavaScript should swap `<img src>` values only when the requested sprite path changes.
 
 Current intended CRT button symbols:
 
@@ -39,7 +41,7 @@ Generated files:
 - `assets/battery-knob/battery-000.png` through `assets/battery-knob/battery-100.png` — battery knob frames.
 - `assets/crt-preview.png` — static reference preview for quick inspection.
 
-Important: the cabinet overlay must have real non-rectangular transparent holes for controls, and the separate button images must use exactly the same masks. Avoid CSS-generated visible text or rectangular insert panes; they create blocks that do not follow the CRT perspective.
+Important: the cabinet overlay must have real non-rectangular transparent holes for controls, and the separate button images must use exactly the same masks. Avoid CSS-generated visible text, CSS background-image buttons, SVG rings, or rectangular insert panes; they create blocks that do not follow the CRT perspective.
 
 Button labels are part of the PNG sprites. Preserve the supplied crop/text geometry, then derive button states from that image:
 
@@ -48,9 +50,9 @@ Button labels are part of the PNG sprites. Preserve the supplied crop/text geome
 - power sleeping: same physical power button with the blue lamp dim/off.
 
 Do not redraw the visible labels in CSS, and do not add a rectangular HTML/CSS label plate over the photo button.
-Do not move the button in CSS for `:active`; use the pressed PNG at the exact same box so the frame cutout stays aligned.
+Do not move the button in CSS for `:active`; swap the sprite image at the exact same box so the frame cutout stays aligned.
 
-The battery knob is also sprite-based. Generate all 101 frames, `battery-000.png` through `battery-100.png`, with a dim recessed rear/top rail and a brighter lower/front segment so the indicator appears to wrap around/behind the physical knob. Missing battery telemetry should keep showing the last known frame instead of resetting to `battery-000.png`.
+The battery knob is also sprite-based. Generate all 101 frames, `battery-000.png` through `battery-100.png`, with a dim recessed rear/top rail and a brighter lower/front segment so the indicator appears to wrap around/behind the physical knob. JavaScript updates the knob `<img src>`; it must not draw a CSS/SVG ring. Missing battery telemetry should keep showing the last known frame instead of resetting to `battery-000.png`.
 
 ## Normal automated test pass
 
@@ -59,7 +61,6 @@ Run this after every code/CSS/asset change:
 ```sh
 git diff --check
 ./run-tests.sh
-python3 -m py_compile tests/visual_probe.py tools/build_crt_assets.py
 ```
 
 The normal suite covers:
@@ -69,8 +70,17 @@ The normal suite covers:
 - expression CSS coverage;
 - overview-only CRT treatment;
 - generated asset dimensions;
+- no-display CRT control composition checks via `tools/verify_crt_composition.py`;
 - JavaScript syntax and frontend behavior checks;
 - launcher shell syntax.
+
+To inspect the bottom-control composite without a browser/display, run:
+
+```sh
+python3 tools/verify_crt_composition.py --out /tmp/robot-dashboard-crt-controls.png
+```
+
+That helper uses the same reference coordinates, overlay cutouts, and sprite assets as the app. It catches rectangular transparent holes, sprite alpha leaking outside button masks, coordinate drift, and a power sleep state that changes more than the lamp area.
 
 ## Real visual probe
 
@@ -100,6 +110,8 @@ The probe renders the real WebKit dashboard at 1920×1080 and checks:
 
 If it prints `visual probe: GTK display unavailable`, that is a skipped visual check, not a dashboard failure. Run it from the actual Jetson desktop session or an environment with GTK 3 and WebKit2 display support.
 
+`./run-tests.sh` treats WebKit exit code `77` as a visual-probe skip when `RUN_VISUAL_TESTS=1` is set. Any other visual-probe failure still fails the run.
+
 ## Headless screenshots without a physical display
 
 For a real screenshot without the kiosk display, use:
@@ -109,6 +121,8 @@ tools/headless_screenshot.sh /tmp/robot-dashboard-headless.png
 ```
 
 The helper tries native Chromium/Chrome headless first. If that is unavailable, it falls back to Xvfb + the WebKit visual probe and writes a screenshot through `VISUAL_SNAPSHOT`.
+
+If no renderer is available, it exits with code `77` and suggests the offline CRT composition verifier. That verifier is not a browser screenshot; it is a focused asset/cutout/sprite artifact check.
 
 If neither route is available, install a native browser and Xvfb on the Jetson:
 

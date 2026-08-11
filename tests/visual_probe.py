@@ -18,33 +18,33 @@ from gi.repository import GLib, Gtk, WebKit2  # noqa: E402
 ROOT = Path(__file__).resolve().parents[1]
 result: dict[str, object] | None = None
 failure: str | None = None
+offscreen_window: Gtk.OffscreenWindow | None = None
 
 
-def snapshot_finished(webview: WebKit2.WebView, task: object) -> None:
+def take_snapshot() -> bool:
     global failure
     try:
-        surface = webview.get_snapshot_finish(task)
-        surface.write_to_png(os.environ["VISUAL_SNAPSHOT"])
+        if offscreen_window is None:
+            raise RuntimeError("offscreen window unavailable")
+        surface = offscreen_window.get_surface()
+        if surface is not None:
+            surface.write_to_png(os.environ["VISUAL_SNAPSHOT"])
+        else:
+            pixbuf = offscreen_window.get_pixbuf()
+            if pixbuf is None:
+                raise RuntimeError("offscreen surface unavailable")
+            pixbuf.savev(os.environ["VISUAL_SNAPSHOT"], "png", [], [])
     except Exception as error:
         failure = str(error)
     Gtk.main_quit()
-
-
-def take_snapshot(webview: WebKit2.WebView) -> bool:
-    webview.get_snapshot(
-        WebKit2.SnapshotRegion.VISIBLE,
-        WebKit2.SnapshotOptions.NONE,
-        None,
-        snapshot_finished,
-    )
     return False
 
 
-def snapshot_view_ready(webview: WebKit2.WebView, task: object) -> None:
-    try:
-        webview.run_javascript_finish(task)
-    finally:
-        GLib.timeout_add(350, take_snapshot, webview)
+def schedule_snapshot(webview: WebKit2.WebView) -> None:
+    webview.queue_draw()
+    if offscreen_window is not None:
+        offscreen_window.queue_draw()
+    GLib.timeout_add(1000, take_snapshot)
 
 
 def finish_javascript(webview: WebKit2.WebView, task: object) -> None:
@@ -56,12 +56,7 @@ def finish_javascript(webview: WebKit2.WebView, task: object) -> None:
         failure = str(error)
     snapshot_path = os.environ.get("VISUAL_SNAPSHOT")
     if snapshot_path and not failure:
-        view = os.environ.get("VISUAL_SNAPSHOT_VIEW", "overview")
-        webview.run_javascript(
-            f"document.querySelector('.dashboard').dataset.view={json.dumps(view)}",
-            None,
-            snapshot_view_ready,
-        )
+        schedule_snapshot(webview)
     else:
         Gtk.main_quit()
 
@@ -69,8 +64,10 @@ def finish_javascript(webview: WebKit2.WebView, task: object) -> None:
 def loaded(webview: WebKit2.WebView, event: WebKit2.LoadEvent) -> None:
     if event != WebKit2.LoadEvent.FINISHED:
         return
+    snapshot_view = json.dumps(os.environ.get("VISUAL_SNAPSHOT_VIEW", "overview"))
     script = r"""
       (() => {
+        const snapshotView = __VISUAL_SNAPSHOT_VIEW__;
         const dashboard = document.querySelector('.dashboard');
         const face = document.getElementById('robot-face');
         dashboard.dataset.view = 'overview';
@@ -121,18 +118,65 @@ def loaded(webview: WebKit2.WebView, event: WebKit2.LoadEvent) -> None:
           face.dataset.mood = moodFor(expression);
           const eyeNodes = [...document.querySelectorAll('.eye')];
           const boxes = eyeNodes.map(node => node.getBoundingClientRect());
-          const eyeStyle = getComputedStyle(eyeNodes[0]);
+          const eyeStyles = eyeNodes.map(node => getComputedStyle(node));
           expressionReport[expression] = {
             insideViewport: boxes.every(box => box.left >= -1 && box.right <= innerWidth + 1 && box.top >= -1 && box.bottom <= innerHeight + 1),
             nonzero: boxes.every(box => box.width > 1 && box.height > 1),
-            eyeAnimation: eyeStyle.animationName,
-            maskImage: eyeStyle.webkitMaskImage || eyeStyle.maskImage,
+            eyeAnimation: eyeStyles[0].animationName,
+            eyeAnimations: eyeStyles.map(style => style.animationName),
+            maskImage: eyeStyles[0].webkitMaskImage || eyeStyles[0].maskImage,
+            maskImages: eyeStyles.map(style => style.webkitMaskImage || style.maskImage),
             slotAnimation: getComputedStyle(slots[0]).animationName,
           };
         }
         face.dataset.expression = 'neutral';
         face.dataset.mood = 'awake';
         overview.expressions = expressionReport;
+        const transparent = value => value === 'transparent' || value === 'rgba(0, 0, 0, 0)';
+        const spriteRect = selector => {
+          const node = document.querySelector(selector);
+          const box = node.getBoundingClientRect();
+          const style = getComputedStyle(node);
+          return {left:box.left,top:box.top,width:box.width,height:box.height,display:style.display,pointerEvents:style.pointerEvents,objectFit:style.objectFit};
+        };
+        const hitRect = selector => {
+          const node = document.querySelector(selector);
+          const box = node.getBoundingClientRect();
+          const style = getComputedStyle(node);
+          return {
+            left:box.left,top:box.top,width:box.width,height:box.height,
+            display:style.display,
+            pointerEvents:style.pointerEvents,
+            backgroundColor:style.backgroundColor,
+            backgroundImage:style.backgroundImage,
+            boxShadow:style.boxShadow,
+            color:style.color,
+            textShadow:style.textShadow,
+            clipPath:style.clipPath,
+            transform:style.transform,
+            paintsNothing:
+              transparent(style.backgroundColor) &&
+              style.backgroundImage === 'none' &&
+              style.boxShadow === 'none' &&
+              transparent(style.color) &&
+              style.textShadow === 'none' &&
+              style.transform === 'none',
+          };
+        };
+        const hiddenChildren = selector => [...document.querySelector(selector).children].every(child => getComputedStyle(child).display === 'none');
+        overview.crtControls = {
+          sprites: {
+            power: spriteRect('#crt-power-sprite'),
+            eyes: spriteRect('#crt-eyes-sprite'),
+            status: spriteRect('#crt-status-sprite'),
+            battery: spriteRect('#battery-knob'),
+          },
+          hits: {
+            power: hitRect('#power-button'),
+            status: hitRect('.nav-button[data-view="status"]'),
+          },
+          statusHitChildrenHidden: hiddenChildren('.nav-button[data-view="status"]'),
+        };
         dashboard.dataset.view = 'status';
         const content = document.querySelector('.content-grid');
         const contentRect = content.getBoundingClientRect();
@@ -146,9 +190,17 @@ def loaded(webview: WebKit2.WebView, event: WebKit2.LoadEvent) -> None:
           visibleCards: visibleCards.length,
           crtLayerHidden: getComputedStyle(document.querySelector('.crt-glass-bulge')).display === 'none',
         };
+        dashboard.dataset.view = snapshotView;
+        document.querySelectorAll('.nav-button').forEach(button => {
+          const active = button.dataset.view === snapshotView;
+          button.classList.toggle('active', active);
+          button.setAttribute('aria-pressed', String(active));
+        });
+        dashboard.offsetHeight;
         return JSON.stringify({overview, status, viewport:{width:innerWidth,height:innerHeight}});
       })()
     """
+    script = script.replace("__VISUAL_SNAPSHOT_VIEW__", snapshot_view)
     webview.run_javascript(script, None, finish_javascript)
 
 
@@ -160,11 +212,13 @@ def timeout() -> bool:
 
 
 def main() -> int:
+    global offscreen_window
     available, _args = Gtk.init_check(None)
     if not available:
         print("visual probe: GTK display unavailable", file=sys.stderr)
         return 77
     window = Gtk.OffscreenWindow()
+    offscreen_window = window
     window.set_default_size(1920, 1080)
     webview = WebKit2.WebView()
     webview.set_size_request(1920, 1080)
@@ -196,15 +250,26 @@ def main() -> int:
         "wink-left", "wink-right",
     }
     checks.extend(
-        "crt-eye-mask.png" in item["maskImage"]
+        all("crt-eye-mask.png" in mask_image for mask_image in item["maskImages"])
         for expression, item in overview["expressions"].items()
         if expression not in pinched_expressions
     )
-    checks.extend(
-        item["maskImage"] in ("none", "")
-        for expression, item in overview["expressions"].items()
-        if expression in pinched_expressions
-    )
+    mask_expectations = {
+        "flat": ("none", "none"),
+        "closed": ("none", "none"),
+        "blink": ("none", "none"),
+        "double-blink": ("none", "none"),
+        "blink-left": ("none", "crt-eye-mask.png"),
+        "blink-right": ("crt-eye-mask.png", "none"),
+        "wink-left": ("none", "crt-eye-mask.png"),
+        "wink-right": ("crt-eye-mask.png", "none"),
+    }
+    for expression, expected_masks in mask_expectations.items():
+        actual_masks = overview["expressions"][expression]["maskImages"]
+        checks.extend(
+            actual == "none" if expected == "none" else expected in actual
+            for actual, expected in zip(actual_masks, expected_masks)
+        )
     expected_animations = {
         "excited": "kr-eye-excited",
         "annoyed": "kr-annoyed-light",
@@ -221,6 +286,37 @@ def main() -> int:
     checks.extend([
         overview["expressions"]["laugh"]["slotAnimation"] == "kr-laugh",
         overview["expressions"]["confused"]["slotAnimation"] == "kr-confused",
+    ])
+    expected_boxes = {
+        "power": (170, 915, 122, 115),
+        "eyes": (386, 940, 244, 85),
+        "status": (1274, 940, 271, 85),
+        "battery": (1632, 912, 118, 118),
+    }
+    controls = overview["crtControls"]
+    for name, expected in expected_boxes.items():
+        sprite = controls["sprites"][name]
+        left, top, width, height = expected
+        checks.extend([
+            abs(sprite["left"] - left) <= 1,
+            abs(sprite["top"] - top) <= 1,
+            abs(sprite["width"] - width) <= 1,
+            abs(sprite["height"] - height) <= 1,
+            sprite["display"] == "block",
+            sprite["pointerEvents"] == "none",
+        ])
+    for name, hit in controls["hits"].items():
+        checks.extend([
+            hit["display"] == "block",
+            hit["pointerEvents"] == "auto",
+            hit["paintsNothing"],
+        ])
+    checks.extend([
+        controls["statusHitChildrenHidden"],
+        abs(controls["hits"]["power"]["left"] - expected_boxes["power"][0]) <= 1,
+        abs(controls["hits"]["status"]["left"] - expected_boxes["status"][0]) <= 1,
+        controls["hits"]["power"]["clipPath"] != "none",
+        controls["hits"]["status"]["clipPath"] != "none",
     ])
     return 0 if all(checks) else 1
 

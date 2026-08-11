@@ -1,5 +1,44 @@
 const $ = (id) => document.getElementById(id);
-const ASSET_VERSION = 'dashboard-1.4.27';
+const ASSET_VERSION = 'dashboard-1.4.28';
+const CRT_SPRITES = Object.freeze({
+  powerAwake: 'assets/crt-button-power-awake.png',
+  powerSleep: 'assets/crt-button-power-sleep.png',
+  powerPressed: 'assets/crt-button-power-pressed.png',
+  eyesUnpressed: 'assets/crt-button-eyes-unpressed.png',
+  eyesPressed: 'assets/crt-button-eyes-pressed.png',
+  statusUnpressed: 'assets/crt-button-status-unpressed.png',
+  statusPressed: 'assets/crt-button-status-pressed.png',
+});
+const STATIC_CRT_SPRITES = Object.freeze(Object.values(CRT_SPRITES));
+
+function assetUrl(path) {
+  return `${path}?v=${ASSET_VERSION}`;
+}
+
+function setSpriteSource(id, path) {
+  const sprite = $(id);
+  if (!sprite) return null;
+  const nextSource = assetUrl(path);
+  if (sprite.dataset) {
+    if (sprite.dataset.assetPath === path) return sprite;
+    sprite.dataset.assetPath = path;
+  } else if (sprite.src === nextSource) {
+    return sprite;
+  }
+  if (sprite.getAttribute && sprite.getAttribute('src') === nextSource) return sprite;
+  sprite.src = nextSource;
+  return sprite;
+}
+
+function preloadSpriteAssets(paths = STATIC_CRT_SPRITES) {
+  if (typeof Image === 'undefined') return 0;
+  paths.forEach((path) => {
+    const image = new Image();
+    image.decoding = 'async';
+    image.src = assetUrl(path);
+  });
+  return paths.length;
+}
 
 function pad(value) { return String(value).padStart(2, '0'); }
 function formatUptime(total) {
@@ -28,8 +67,9 @@ function setBatteryKnob(value) {
   const pct = coercePercent(value);
   const knob = $('battery-knob');
   if (pct == null || !knob) return lastBatteryPercent;
+  if (lastBatteryPercent === pct && knob.dataset?.assetPath) return pct;
   lastBatteryPercent = pct;
-  knob.style.backgroundImage = `url("assets/battery-knob/battery-${String(pct).padStart(3, '0')}.png?v=${ASSET_VERSION}")`;
+  setSpriteSource('battery-knob', `assets/battery-knob/battery-${String(pct).padStart(3, '0')}.png`);
   return pct;
 }
 function updateClock() {
@@ -76,6 +116,23 @@ const idleExpressions = [
   ['wink-right', 720],
   ['surprised', 950],
 ];
+
+function setPowerSprite(pressed = false) {
+  const path = pressed
+    ? CRT_SPRITES.powerPressed
+    : personality.eyesSleeping
+      ? CRT_SPRITES.powerSleep
+      : CRT_SPRITES.powerAwake;
+  setSpriteSource('crt-power-sprite', path);
+}
+
+function setStatusSprite(pressed = false) {
+  setSpriteSource('crt-status-sprite', pressed ? CRT_SPRITES.statusPressed : CRT_SPRITES.statusUnpressed);
+}
+
+function setEyesSprite(pressed = false) {
+  setSpriteSource('crt-eyes-sprite', pressed ? CRT_SPRITES.eyesPressed : CRT_SPRITES.eyesUnpressed);
+}
 
 function randomBetween(minimum, maximum) {
   return minimum + Math.random() * (maximum - minimum);
@@ -267,6 +324,7 @@ function setEyesSleeping(sleeping, now = Date.now()) {
   dashboard.dataset.eyesPower = personality.eyesSleeping ? 'sleep' : 'awake';
   powerButton.setAttribute('aria-pressed', String(personality.eyesSleeping));
   powerButton.setAttribute('aria-label', personality.eyesSleeping ? 'Wake eyes' : 'Put eyes to sleep');
+  setPowerSprite(false);
   if (personality.eyesSleeping) {
     personality.manualExpressionUntil = Number.POSITIVE_INFINITY;
     face.dataset.mood = 'sleeping';
@@ -462,10 +520,16 @@ function initializeDashboard() {
   const dashboard = document.querySelector('.dashboard');
   dashboard.dataset.view = 'overview';
   dashboard.dataset.eyesPower = 'awake';
+  preloadSpriteAssets();
+  setPowerSprite(false);
+  setEyesSprite(false);
+  setStatusSprite(false);
   document.querySelectorAll('.nav-button').forEach((button) => {
     button.addEventListener('click', () => {
       wakePersonality();
       dashboard.dataset.view = button.dataset.view;
+      setEyesSprite(false);
+      setStatusSprite(false);
       document.querySelectorAll('.nav-button').forEach((item) => {
         const active = item === button;
         item.classList.toggle('active', active);
@@ -478,7 +542,22 @@ function initializeDashboard() {
     const bounds = event.currentTarget.getBoundingClientRect();
     pokeEye(event.clientX < bounds.left + bounds.width / 2 ? 'left' : 'right', event);
   });
-  $('power-button').addEventListener('pointerdown', (event) => event.stopPropagation());
+  const statusButton = document.querySelector('.nav-button[data-view="status"]');
+  if (statusButton) {
+    statusButton.addEventListener('pointerdown', () => {
+      if (dashboard.dataset.view === 'overview') setStatusSprite(true);
+    });
+    ['pointerup', 'pointercancel', 'pointerleave', 'blur'].forEach((eventName) => {
+      statusButton.addEventListener(eventName, () => setStatusSprite(false));
+    });
+  }
+  $('power-button').addEventListener('pointerdown', (event) => {
+    event.stopPropagation();
+    setPowerSprite(true);
+  });
+  ['pointerup', 'pointercancel', 'pointerleave', 'blur'].forEach((eventName) => {
+    $('power-button').addEventListener(eventName, () => setPowerSprite(false));
+  });
   $('power-button').addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -522,5 +601,8 @@ if (typeof module !== 'undefined' && module.exports) {
     showExpression,
     setEyesSleeping,
     setBatteryKnob,
+    assetUrl,
+    preloadSpriteAssets,
+    CRT_SPRITES,
   };
 }
