@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const ASSET_VERSION = 'dashboard-1.4.37';
+const ASSET_VERSION = 'dashboard-1.4.52';
 const CRT_SPRITES = Object.freeze({
   powerAwake: 'assets/crt-button-power-awake.png',
   powerSleep: 'assets/crt-button-power-sleep.png',
@@ -83,9 +83,15 @@ function setBatteryKnob(value) {
   return pct;
 }
 function updateClock() {
+  if (document.querySelector('.dashboard')?.dataset.view === 'overview') return;
   const now = new Date();
   $('clock').textContent = now.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', hour12:false});
   $('date').textContent = now.toLocaleDateString([], {weekday:'short', day:'2-digit', month:'short'}).toUpperCase();
+}
+
+function setTextIfChanged(id, value) {
+  const element = $(id);
+  if (element && element.textContent !== value) element.textContent = value;
 }
 
 function setTelemetryValue(id, value, digits = 1) {
@@ -109,22 +115,63 @@ const personality = {
   nextIdleExpressionAt: Date.now() + 8500,
   manualExpressionUntil: 0,
   eyesSleeping: false,
-  gazeX: 0,
-  gazeY: 0,
   gazeTargetX: 0,
   gazeTargetY: 0,
-  gazeFrameAt: 0,
   nextGazeAt: Date.now() + 8000,
   returnGazeAt: 0,
   gazeIndex: 0,
-  animationMood: 'awake',
-  motionLevel: 0,
-  motionTarget: 0,
+  eyesElement: null,
   lastCommandSequence: 0,
   commandHappyUntil: 0,
   lastMoodSequence: 0,
   ignoreEyeClickUntil: 0,
 };
+
+let pendingTelemetry = null;
+let telemetryRenderQueued = false;
+let renderedTelemetrySignature = '';
+
+function telemetrySignature(telemetry) {
+  if (!telemetry?.available) return 'offline';
+  const joints = telemetry.joints?.values?.map((joint) => Math.round(Number(joint.degrees) * 4) / 4) || [];
+  const motion = telemetry.motion || {};
+  const battery = telemetry.battery || {};
+  const command = telemetry.command || {};
+  const speech = telemetry.speech || {};
+  const mood = telemetry.mood || {};
+  return JSON.stringify([
+    joints,
+    Math.round((Number(motion.linear_mps) || 0) * 100),
+    Math.round((Number(motion.angular_dps) || 0)),
+    battery.available ? Number(battery.percent) : null,
+    Number(command.sequence) || 0,
+    Boolean(command.active),
+    Boolean(speech.speaking),
+    speech.speaking ? String(speech.text || '') : '',
+    mood.available ? String(mood.name || 'default') : '',
+    Number(mood.sequence) || 0,
+  ]);
+}
+
+function queueTelemetryRender(telemetry) {
+  const signature = telemetrySignature(telemetry);
+  if (signature === renderedTelemetrySignature) return;
+  renderedTelemetrySignature = signature;
+  pendingTelemetry = telemetry;
+  if (telemetryRenderQueued) return;
+  telemetryRenderQueued = true;
+  const render = () => {
+    telemetryRenderQueued = false;
+    const latest = pendingTelemetry;
+    pendingTelemetry = null;
+    updateTelemetry(latest);
+  };
+  if (typeof requestIdleCallback === 'function') {
+    requestIdleCallback(render, {timeout: 180});
+  } else {
+    window.setTimeout(render, 0);
+  }
+}
 
 const idleExpressions = [
   ['happy', 1300],
@@ -157,7 +204,7 @@ function randomBetween(minimum, maximum) {
 }
 
 function showExpression(face, expression, duration = 0, now = Date.now()) {
-  face.dataset.expression = expression;
+  if (face.dataset.expression !== expression) face.dataset.expression = expression;
   personality.expressionUntil = duration ? now + duration : 0;
 }
 
@@ -227,31 +274,18 @@ function updateExpression(face, mood, now, angular = 0) {
   personality.lastMood = mood;
 }
 
-function animateEyes(frameTime = 0) {
-  const face = $('robot-face');
-  if (!face) return;
-  const elapsed = personality.gazeFrameAt ? Math.min(frameTime - personality.gazeFrameAt, 50) : 16;
-  personality.gazeFrameAt = frameTime;
-  // Follow telemetry over most of its sampling interval. A very short tween
-  // reaches the target and waits, which makes even frequent ROS data look like
-  // one-second ticks.
-  const blend = animationBlend(elapsed, 360);
-  const motionBlend = animationBlend(elapsed, 240);
-  personality.gazeX += (personality.gazeTargetX - personality.gazeX) * blend;
-  personality.gazeY += (personality.gazeTargetY - personality.gazeY) * blend;
-  personality.motionLevel += (personality.motionTarget - personality.motionLevel) * motionBlend;
-  if (Math.abs(personality.gazeTargetX - personality.gazeX) < 0.05) personality.gazeX = personality.gazeTargetX;
-  if (Math.abs(personality.gazeTargetY - personality.gazeY) < 0.05) personality.gazeY = personality.gazeTargetY;
-  const activeDriftX = Math.sin(frameTime / 430) * 1.8 * personality.motionLevel;
-  const activeDriftY = Math.sin(frameTime / 310) * 2.7 * personality.motionLevel;
-  const quietAmount = personality.animationMood === 'wondering' ? 1.8 : personality.animationMood === 'awake' ? .65 : 0;
-  const quietDriftX = Math.sin(frameTime / 1450) * quietAmount;
-  const quietDriftY = Math.sin(frameTime / 1850) * quietAmount * .55;
-  const renderedX = personality.gazeX + activeDriftX + quietDriftX;
-  const renderedY = personality.gazeY + activeDriftY + quietDriftY;
-  face.style.setProperty('--look-x', `${renderedX.toFixed(2)}px`);
-  face.style.setProperty('--look-y', `${renderedY.toFixed(2)}px`);
-  requestAnimationFrame(animateEyes);
+function applyGaze(face, lookX, lookY, active) {
+  if (!personality.eyesElement) personality.eyesElement = face.querySelector('.eyes');
+  const nextX = `${lookX.toFixed(2)}px`;
+  const nextY = `${lookY.toFixed(2)}px`;
+  if (personality.eyesElement?.style.getPropertyValue('--look-x') !== nextX) {
+    personality.eyesElement.style.setProperty('--look-x', nextX);
+  }
+  if (personality.eyesElement?.style.getPropertyValue('--look-y') !== nextY) {
+    personality.eyesElement.style.setProperty('--look-y', nextY);
+  }
+  const motionState = active ? 'active' : 'idle';
+  if (face.dataset.motion !== motionState) face.dataset.motion = motionState;
 }
 
 function clamp(value, minimum, maximum) {
@@ -385,21 +419,19 @@ function updatePersonality(telemetry) {
   }
   personality.gazeTargetX = lookX;
   personality.gazeTargetY = lookY;
-  personality.animationMood = mood;
-  personality.motionTarget = moving ? 1 : speaking || armMoving || commandHappy ? .7 : 0;
-  face.dataset.mood = mood;
-  face.dataset.gaze = lookX < -12 ? 'left' : lookX > 12 ? 'right' : 'center';
+  applyGaze(face, lookX, lookY, moving || speaking || armMoving || commandHappy);
+  if (face.dataset.mood !== mood) face.dataset.mood = mood;
+  const gazeDirection = lookX < -12 ? 'left' : lookX > 12 ? 'right' : 'center';
+  if (face.dataset.gaze !== gazeDirection) face.dataset.gaze = gazeDirection;
   updateExpression(face, mood, now, angular);
   face.classList.toggle('show-caption', speaking || retainSpeech);
-  face.style.setProperty('--face-tilt', '0deg');
-  $('face-state-text').textContent = state;
-  $('speech-text').textContent = message;
+  if ($('face-state-text').textContent !== state) $('face-state-text').textContent = state;
+  if ($('speech-text').textContent !== message) $('speech-text').textContent = message;
   $('speech-card').classList.toggle('long-speech', message.length > 120);
   $('speech-card').classList.toggle('very-long-speech', message.length > 240);
-  if (battery?.available) setBatteryKnob(battery.percent);
-  $('overview-battery').textContent = lastBatteryPercent == null ? '—%' : `${lastBatteryPercent}%`;
-  $('overview-speed').textContent = motion?.available ? `${linear.toFixed(2)} m/s` : '— m/s';
-  $('overview-arm').textContent = telemetry?.joints?.available ? (armMoving ? 'MOVING' : 'READY') : 'WAITING';
+  setTextIfChanged('overview-battery', lastBatteryPercent == null ? '—%' : `${lastBatteryPercent}%`);
+  setTextIfChanged('overview-speed', motion?.available ? `${linear.toFixed(2)} m/s` : '— m/s');
+  setTextIfChanged('overview-arm', telemetry?.joints?.available ? (armMoving ? 'MOVING' : 'READY') : 'WAITING');
 }
 
 function wakePersonality() {
@@ -471,11 +503,8 @@ function updateTelemetry(telemetry) {
   const live = telemetry && telemetry.available;
   const joints = telemetry?.joints;
   const jointLive = live && joints?.available;
-  $('joint-status').textContent = jointLive ? 'LIVE' : 'WAITING';
-  $('joint-status').classList.toggle('offline', !jointLive);
-  for (let index = 0; index < 6; index += 1) {
-    setTelemetryValue(`joint-${index + 1}`, jointLive ? joints.values[index]?.degrees : null);
-  }
+  const overview = document.querySelector('.dashboard')?.dataset.view === 'overview';
+  const battery = telemetry?.battery;
   if (jointLive) {
     const currentJoints = joints.values.map((joint) => Number(joint.degrees));
     if (personality.lastJoints && currentJoints.some((value, index) => Math.abs(value - personality.lastJoints[index]) > 0.25)) {
@@ -483,6 +512,21 @@ function updateTelemetry(telemetry) {
     }
     personality.lastJoints = currentJoints;
     setRobotPose(currentJoints);
+  }
+
+  if (overview) {
+    if (battery?.available) {
+      lastBatteryPercent = setBatteryKnob(battery.percent);
+      lastBatteryVoltage = Number.isFinite(Number(battery.voltage)) ? Number(battery.voltage) : lastBatteryVoltage;
+    }
+    updatePersonality(telemetry);
+    return;
+  }
+
+  $('joint-status').textContent = jointLive ? 'LIVE' : 'WAITING';
+  $('joint-status').classList.toggle('offline', !jointLive);
+  for (let index = 0; index < 6; index += 1) {
+    setTelemetryValue(`joint-${index + 1}`, jointLive ? joints.values[index]?.degrees : null);
   }
 
   const pose = telemetry?.end_effector;
@@ -494,7 +538,6 @@ function updateTelemetry(telemetry) {
   setTelemetryValue('linear-speed', live && motion?.available ? motion.linear_mps : null, 2);
   setTelemetryValue('angular-speed', live && motion?.available ? motion.angular_dps : null);
 
-  const battery = telemetry?.battery;
   const batteryLive = live && battery?.available;
   if (batteryLive) {
     lastBatteryPercent = setBatteryKnob(battery.percent);
@@ -513,10 +556,39 @@ async function refreshTelemetry() {
   try {
     const response = await fetch('/api/telemetry', {cache:'no-store'});
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    updateTelemetry(await response.json());
+    queueTelemetryRender(await response.json());
   } catch (error) {
-    updateTelemetry(null);
+    queueTelemetryRender(null);
   }
+}
+
+function telemetryRefreshDelay() {
+  if (document.querySelector('.dashboard')?.dataset.view !== 'overview') return 1000;
+  const active = ['speaking', 'moving', 'command', 'arm'].includes(personality.lastMood);
+  // A CRT repaint is expensive on WebKit2GTK. During quiet periods we sample
+  // ROS slowly; recent activity gets a faster, still non-overlapping cadence.
+  return active ? 900 : 2500;
+}
+
+function scheduleTelemetryRefresh() {
+  refreshTelemetry().finally(() => {
+    window.setTimeout(scheduleTelemetryRefresh, telemetryRefreshDelay());
+  });
+}
+
+function startTelemetryStream() {
+  if (typeof EventSource === 'undefined') {
+    scheduleTelemetryRefresh();
+    return;
+  }
+  const stream = new EventSource('/api/telemetry/stream');
+  stream.onmessage = (event) => {
+    try { queueTelemetryRender(JSON.parse(event.data)); } catch (error) { /* ignore malformed event */ }
+  };
+  stream.onerror = () => {
+    stream.close();
+    window.setTimeout(scheduleTelemetryRefresh, 2000);
+  };
 }
 
 let displayedUptime = 0;
@@ -536,6 +608,10 @@ async function refresh() {
     const displayedCpu = tegraLive ? Number(tegra.cpu_percent) : Number(sys.cpu_percent);
     personality.temperature = displayedTemperature;
     displayedUptime = sys.uptime_seconds;
+    if (document.querySelector('.dashboard')?.dataset.view === 'overview') {
+      queueTelemetryRender(data.telemetry);
+      return;
+    }
     $('robot-name').textContent = data.robot.name;
     $('robot-serial').textContent = data.robot.serial;
     $('software').textContent = data.robot.software;
@@ -614,6 +690,16 @@ async function refresh() {
   }
 }
 
+function statusRefreshDelay() {
+  return document.querySelector('.dashboard')?.dataset.view === 'overview' ? 15000 : 5000;
+}
+
+function scheduleStatusRefresh() {
+  refresh().finally(() => {
+    window.setTimeout(scheduleStatusRefresh, statusRefreshDelay());
+  });
+}
+
 function initializeDashboard() {
   const dashboard = document.querySelector('.dashboard');
   dashboard.dataset.view = 'overview';
@@ -626,6 +712,7 @@ function initializeDashboard() {
     button.addEventListener('click', () => {
       wakePersonality();
       dashboard.dataset.view = button.dataset.view;
+      if (button.dataset.view === 'status') refresh();
       setEyesSprite(false);
       setStatusSprite(false);
       document.querySelectorAll('.nav-button').forEach((item) => {
@@ -686,12 +773,13 @@ function initializeDashboard() {
   });
 
   updateClock();
-  refresh();
-  requestAnimationFrame(animateEyes);
+  scheduleStatusRefresh();
   setInterval(updateClock, 1000);
-  setInterval(() => { displayedUptime += 1; $('uptime').textContent = formatUptime(displayedUptime); }, 1000);
-  setInterval(refresh, 5000);
-  setInterval(refreshTelemetry, 200);
+  setInterval(() => {
+    displayedUptime += 1;
+    if (dashboard.dataset.view !== 'overview') setTextIfChanged('uptime', formatUptime(displayedUptime));
+  }, 1000);
+  startTelemetryStream();
 }
 
 if (typeof document !== 'undefined') initializeDashboard();

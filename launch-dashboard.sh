@@ -21,6 +21,12 @@ if pgrep -f "[p]ython3 ${DASHBOARD_DIR}/kiosk.py" >/dev/null 2>&1; then
   /usr/bin/wmctrl -c "KruitbosRos · Robot Overview" >/dev/null 2>&1 || \
     /usr/bin/wmctrl -c "M3 Pro · Robot Overview" >/dev/null 2>&1 || true
   sleep 1
+  # WebKit can intercept the polite close with its in-page exit dialog. Ensure
+  # a manual relaunch never leaves the previous fullscreen kiosk in front.
+  if pgrep -f "[p]ython3 ${DASHBOARD_DIR}/kiosk.py" >/dev/null 2>&1; then
+    pkill -f "[p]ython3 ${DASHBOARD_DIR}/kiosk.py" >/dev/null 2>&1 || true
+    sleep 1
+  fi
 fi
 
 if pgrep -f "[p]ython3 ${DASHBOARD_DIR}/telemetry.py" >/dev/null 2>&1 && \
@@ -36,7 +42,7 @@ fi
 # Restart the local server whenever its loaded code predates this UI build.
 if curl --silent --fail "${DASHBOARD_URL}/api/status" >/dev/null 2>&1; then
   loaded_version=$(curl --silent --fail "${DASHBOARD_URL}/api/version" 2>/dev/null || true)
-  if [ "${loaded_version}" != "dashboard-1.4.37" ]; then
+  if [ "${loaded_version}" != "dashboard-1.4.53" ]; then
     pkill -f "[p]ython3 ${DASHBOARD_DIR}/server.py" >/dev/null 2>&1 || true
     sleep 1
   fi
