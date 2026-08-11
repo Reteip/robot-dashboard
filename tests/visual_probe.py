@@ -166,9 +166,6 @@ def loaded(webview: WebKit2.WebView, event: WebKit2.LoadEvent) -> None:
         const hiddenChildren = selector => [...document.querySelector(selector).children].every(child => getComputedStyle(child).display === 'none');
         overview.crtControls = {
           sprites: {
-            power: spriteRect('#crt-power-sprite'),
-            eyes: spriteRect('#crt-eyes-sprite'),
-            status: spriteRect('#crt-status-sprite'),
             battery: spriteRect('#battery-knob'),
           },
           hits: {
@@ -288,9 +285,6 @@ def main() -> int:
         overview["expressions"]["confused"]["slotAnimation"] == "kr-confused",
     ])
     expected_boxes = {
-        "power": (177, 898, 97, 79),
-        "eyes": (346, 893, 290, 98),
-        "status": (1257, 897, 292, 94),
         "battery": (1664, 917, 80, 67),
     }
     controls = overview["crtControls"]
@@ -313,8 +307,8 @@ def main() -> int:
         ])
     checks.extend([
         controls["statusHitChildrenHidden"],
-        abs(controls["hits"]["power"]["left"] - expected_boxes["power"][0]) <= 1,
-        abs(controls["hits"]["status"]["left"] - expected_boxes["status"][0]) <= 1,
+        abs(controls["hits"]["power"]["left"] - 177) <= 1,
+        abs(controls["hits"]["status"]["left"] - 1257) <= 1,
         controls["hits"]["power"]["clipPath"] != "none",
         controls["hits"]["status"]["clipPath"] != "none",
     ])

@@ -1,17 +1,14 @@
 const $ = (id) => document.getElementById(id);
-const ASSET_VERSION = 'dashboard-1.4.32';
+const ASSET_VERSION = 'dashboard-1.4.33';
 const CRT_SPRITES = Object.freeze({
-  powerAwake: 'assets/crt-button-power-awake.png',
-  powerSleep: 'assets/crt-button-power-sleep.png',
-  powerPressed: 'assets/crt-button-power-pressed.png',
-  eyesUnpressed: 'assets/crt-button-eyes-unpressed.png',
-  eyesPressed: 'assets/crt-button-eyes-pressed.png',
-  statusUnpressed: 'assets/crt-button-status-unpressed.png',
-  statusPressed: 'assets/crt-button-status-pressed.png',
+  powerSleepDim: 'assets/crt-dim-power-sleep.png',
+  powerPressedDim: 'assets/crt-dim-power-pressed.png',
+  eyesPressedDim: 'assets/crt-dim-eyes-pressed.png',
+  statusPressedDim: 'assets/crt-dim-status-pressed.png',
   batteryKnob: 'assets/crt-battery-knob.png',
 });
 const STATIC_CRT_SPRITES = Object.freeze(Object.values(CRT_SPRITES));
-const BATTERY_KNOB_REFERENCE_PERCENT = 20;
+const BATTERY_KNOB_REFERENCE_PERCENT = 50;
 const BATTERY_KNOB_SWEEP_DEGREES = 270;
 
 function assetUrl(path) {
@@ -30,6 +27,13 @@ function setSpriteSource(id, path) {
   }
   if (sprite.getAttribute && sprite.getAttribute('src') === nextSource) return sprite;
   sprite.src = nextSource;
+  return sprite;
+}
+
+function setOverlayVisible(id, visible) {
+  const sprite = $(id);
+  if (!sprite) return null;
+  sprite.classList.toggle('is-visible', Boolean(visible));
   return sprite;
 }
 
@@ -128,20 +132,16 @@ const idleExpressions = [
 ];
 
 function setPowerSprite(pressed = false) {
-  const path = pressed
-    ? CRT_SPRITES.powerPressed
-    : personality.eyesSleeping
-      ? CRT_SPRITES.powerSleep
-      : CRT_SPRITES.powerAwake;
-  setSpriteSource('crt-power-sprite', path);
+  setOverlayVisible('crt-power-pressed-dim', pressed && !personality.eyesSleeping);
+  setOverlayVisible('crt-power-sleep-dim', personality.eyesSleeping);
 }
 
 function setStatusSprite(pressed = false) {
-  setSpriteSource('crt-status-sprite', pressed ? CRT_SPRITES.statusPressed : CRT_SPRITES.statusUnpressed);
+  setOverlayVisible('crt-status-pressed-dim', pressed);
 }
 
 function setEyesSprite(pressed = false) {
-  setSpriteSource('crt-eyes-sprite', pressed ? CRT_SPRITES.eyesPressed : CRT_SPRITES.eyesUnpressed);
+  setOverlayVisible('crt-eyes-pressed-dim', pressed);
 }
 
 function randomBetween(minimum, maximum) {

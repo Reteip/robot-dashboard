@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Build CRT overlay/control assets from the supplied source sprites.
 
-The physical frame, button caps, and battery scale are authored as raster
-sprites in ``assets/source-crt``.  This script scales those source canvases to
-the dashboard viewport, crops the independent controls, and derives pressed
-states by dimming only luminous cyan/blue pixels.
+The CRT cabinet frame owns the physical button artwork.  Runtime controls are
+invisible hit areas plus small transparent PNG overlays that locally replace
+only blue/cyan pixels when a button is pressed or powered down.  The battery is
+one separate knob sprite rotated by CSS around its center.
 """
 
 from __future__ import annotations
@@ -20,10 +20,12 @@ ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets"
 SOURCE_DIR = ASSETS / "source-crt"
 VIEWPORT = (1920, 1080)
-BATTERY_REFERENCE_PERCENT = 20
+BATTERY_REFERENCE_PERCENT = 50
 BATTERY_SWEEP_DEGREES = 270
 
+SOURCE_FRAME = SOURCE_DIR / "crt-frame-source.png"
 SOURCE_OVERLAY = SOURCE_DIR / "crt-reference-overlay-source.png"
+SOURCE_KNOB = SOURCE_DIR / "crt-battery-knob-50-source.png"
 SOURCE_BUTTONS = {
     "power": SOURCE_DIR / "crt-button-power-source.png",
     "eyes": SOURCE_DIR / "crt-button-eyes-source.png",
@@ -36,10 +38,42 @@ def resized_source(path: Path, size: tuple[int, int] = VIEWPORT) -> Image.Image:
     return Image.open(path).convert("RGBA").resize(size, Image.Resampling.LANCZOS)
 
 
+def frame_source_path() -> Path:
+    return SOURCE_FRAME if SOURCE_FRAME.exists() else SOURCE_OVERLAY
+
+
+def knob_source_path() -> Path:
+    return SOURCE_KNOB if SOURCE_KNOB.exists() else SOURCE_BUTTONS["battery"]
+
+
+def frame_source() -> Image.Image:
+    return resized_source(frame_source_path())
+
+
 def alpha_bbox(image: Image.Image, threshold: int = 8) -> tuple[int, int, int, int]:
     bbox = image.getchannel("A").point(lambda value: 255 if value > threshold else 0).getbbox()
     if bbox is None:
         raise ValueError(f"{image!r} has no visible alpha")
+    return bbox
+
+
+def visible_pixel_bbox(image: Image.Image, threshold: int = 10) -> tuple[int, int, int, int]:
+    """Return visible non-black bounds; works for opaque black-background knob canvases."""
+    alpha = image.getchannel("A")
+    if alpha.getextrema()[0] < 255:
+        return alpha_bbox(image)
+
+    mask = Image.new("L", image.size, 0)
+    output = mask.load()
+    pixels = image.load()
+    for y in range(image.height):
+        for x in range(image.width):
+            red, green, blue, _alpha = pixels[x, y]
+            if max(red, green, blue) > threshold:
+                output[x, y] = 255
+    bbox = mask.getbbox()
+    if bbox is None:
+        raise ValueError(f"{image!r} has no visible non-black pixels")
     return bbox
 
 
@@ -107,7 +141,7 @@ def interior_transparent_components(image: Image.Image) -> list[tuple[int, tuple
 
 
 def source_screen_box() -> tuple[int, int, int, int]:
-    overlay = resized_source(SOURCE_OVERLAY)
+    overlay = frame_source()
     components = interior_transparent_components(overlay)
     if not components:
         raise ValueError("CRT overlay source does not contain a transparent screen cutout")
@@ -115,12 +149,14 @@ def source_screen_box() -> tuple[int, int, int, int]:
 
 
 def source_control_box(name: str) -> tuple[int, int, int, int]:
+    if name == "battery":
+        return visible_pixel_bbox(resized_source(knob_source_path()))
     return alpha_bbox(resized_source(SOURCE_BUTTONS[name]))
 
 
-# Coordinates are derived from the source raster canvases at the 1920×1080
-# dashboard viewport size.  The overlay remains the masking authority; the
-# button sprites sit beneath it.
+# Coordinates are derived from source raster canvases at the 1920×1080
+# dashboard viewport size.  The frame remains the visual authority; hit areas
+# and dim overlays follow these boxes.
 SCREEN_BOX = source_screen_box()
 POWER_BUTTON_BOX = source_control_box("power")
 EYES_BUTTON_BOX = source_control_box("eyes")
@@ -169,24 +205,25 @@ def blue_pixel_mask(image: Image.Image) -> Image.Image:
     return mask.filter(ImageFilter.GaussianBlur(0.15)).point(lambda value: 255 if value > 12 else 0)
 
 
-def dim_blue(image: Image.Image, factor: float) -> Image.Image:
-    """Return the same sprite with only blue/cyan glow pixels dimmed."""
-    result = image.copy()
+def dim_blue_overlay(image: Image.Image, factor: float) -> Image.Image:
+    """Transparent patch that replaces only dimmed blue/cyan pixels."""
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     mask = blue_pixel_mask(image)
-    pixels = result.load()
+    overlay_pixels = overlay.load()
+    source_pixels = image.load()
     mask_pixels = mask.load()
-    for y in range(result.height):
-        for x in range(result.width):
+    for y in range(image.height):
+        for x in range(image.width):
             if not mask_pixels[x, y]:
                 continue
-            red, green, blue, alpha = pixels[x, y]
-            pixels[x, y] = (
+            red, green, blue, alpha = source_pixels[x, y]
+            overlay_pixels[x, y] = (
                 round(red * factor),
                 round(green * factor),
                 round(blue * factor),
                 alpha,
             )
-    return result
+    return overlay
 
 
 def save_png(image: Image.Image, path: Path) -> None:
@@ -194,29 +231,39 @@ def save_png(image: Image.Image, path: Path) -> None:
     image.save(path, optimize=True)
 
 
+def legacy_frame_with_baked_buttons() -> Image.Image:
+    """Fallback for older source sets where button caps are separate sprites."""
+    frame = resized_source(SOURCE_OVERLAY)
+    for name in ("power", "eyes", "status"):
+        box = control_boxes()[name]
+        frame.alpha_composite(crop_from_canvas(SOURCE_BUTTONS[name], box), box[:2])
+    return frame
+
+
 def build_frame_overlay() -> None:
-    save_png(resized_source(SOURCE_OVERLAY), ASSETS / "crt-reference-overlay.png")
+    frame = frame_source()
+    for name in ("power", "eyes", "status"):
+        box = control_boxes()[name]
+        frame.alpha_composite(crop_from_canvas(SOURCE_BUTTONS[name], box), box[:2])
+    save_png(frame, ASSETS / "crt-reference-overlay.png")
 
 
-def save_button_states() -> None:
-    button_specs = {
-        "eyes": ("crt-button-eyes-unpressed.png", "crt-button-eyes-pressed.png", 0.58),
-        "status": ("crt-button-status-unpressed.png", "crt-button-status-pressed.png", 0.58),
+def save_dim_overlays() -> None:
+    frame = Image.open(ASSETS / "crt-reference-overlay.png").convert("RGBA")
+    specs = {
+        "eyes": ("crt-dim-eyes-pressed.png", EYES_BUTTON_BOX, 0.16),
+        "status": ("crt-dim-status-pressed.png", STATUS_BUTTON_BOX, 0.16),
+        "power_pressed": ("crt-dim-power-pressed.png", POWER_BUTTON_BOX, 0.16),
+        "power_sleep": ("crt-dim-power-sleep.png", POWER_BUTTON_BOX, 0.08),
     }
 
-    for name, (unpressed_name, pressed_name, pressed_factor) in button_specs.items():
-        sprite = crop_from_canvas(SOURCE_BUTTONS[name], control_boxes()[name])
-        save_png(sprite, ASSETS / unpressed_name)
-        save_png(dim_blue(sprite, pressed_factor), ASSETS / pressed_name)
-
-    power = crop_from_canvas(SOURCE_BUTTONS["power"], POWER_BUTTON_BOX)
-    save_png(power, ASSETS / "crt-button-power-awake.png")
-    save_png(dim_blue(power, 0.08), ASSETS / "crt-button-power-sleep.png")
-    save_png(dim_blue(power, 0.58), ASSETS / "crt-button-power-pressed.png")
+    for _name, (filename, box, factor) in specs.items():
+        patch = frame.crop(box)
+        save_png(dim_blue_overlay(patch, factor), ASSETS / filename)
 
 
 def save_battery_knob() -> None:
-    knob = crop_from_canvas(SOURCE_BUTTONS["battery"], BATTERY_KNOB_BOX)
+    knob = resized_source(knob_source_path()).crop(BATTERY_KNOB_BOX)
     save_png(knob, ASSETS / "crt-battery-knob.png")
 
 
@@ -326,14 +373,6 @@ def build_preview() -> None:
     screen.alpha_composite(texture, (0, 0))
     preview.alpha_composite(screen, SCREEN_BOX[:2])
 
-    alpha_composite_many(
-        preview,
-        [
-            (ASSETS / "crt-button-power-awake.png", POWER_BUTTON_BOX),
-            (ASSETS / "crt-button-eyes-unpressed.png", EYES_BUTTON_BOX),
-            (ASSETS / "crt-button-status-unpressed.png", STATUS_BUTTON_BOX),
-        ],
-    )
     knob, offset = rotated_knob_for_preview(75)
     preview.alpha_composite(knob, (BATTERY_KNOB_BOX[0] - offset[0], BATTERY_KNOB_BOX[1] - offset[1]))
     preview.alpha_composite(Image.open(ASSETS / "crt-reference-overlay.png").convert("RGBA"), (0, 0))
@@ -343,7 +382,7 @@ def build_preview() -> None:
 def main() -> None:
     ASSETS.mkdir(exist_ok=True)
     build_frame_overlay()
-    save_button_states()
+    save_dim_overlays()
     save_battery_knob()
     build_screen_texture()
     build_eye_mask()

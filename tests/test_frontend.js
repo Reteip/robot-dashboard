@@ -32,8 +32,8 @@ const face = {dataset: {}};
 showExpression(face, 'happy', 500, 1000);
 assert.equal(face.dataset.expression, 'happy');
 
-assert.equal(assetUrl('assets/example.png'), 'assets/example.png?v=dashboard-1.4.32');
-assert.equal(CRT_SPRITES.statusPressed, 'assets/crt-button-status-pressed.png');
+assert.equal(assetUrl('assets/example.png'), 'assets/example.png?v=dashboard-1.4.33');
+assert.equal(CRT_SPRITES.statusPressedDim, 'assets/crt-dim-status-pressed.png');
 assert.equal(CRT_SPRITES.batteryKnob, 'assets/crt-battery-knob.png');
 
 const preloaded = [];
@@ -42,14 +42,14 @@ global.Image = class {
 };
 assert.equal(preloadSpriteAssets(['assets/a.png', 'assets/b.png']), 2);
 assert.deepEqual(preloaded, [
-  'assets/a.png?v=dashboard-1.4.32',
-  'assets/b.png?v=dashboard-1.4.32',
+  'assets/a.png?v=dashboard-1.4.33',
+  'assets/b.png?v=dashboard-1.4.33',
 ]);
 delete global.Image;
 
-assert.equal(batteryKnobRotation(20), 0);
-assert.equal(batteryKnobRotation(0), -54);
-assert.equal(batteryKnobRotation(100), 216);
+assert.equal(batteryKnobRotation(50), 0);
+assert.equal(batteryKnobRotation(0), -135);
+assert.equal(batteryKnobRotation(100), 135);
 
 const knob = {
   src: '',
@@ -62,10 +62,10 @@ const knob = {
 };
 global.document = {getElementById: (id) => id === 'battery-knob' ? knob : null};
 assert.equal(setBatteryKnob(73.6), 74);
-assert.equal(knob.style.values['--battery-angle'], '145.80deg');
+assert.equal(knob.style.values['--battery-angle'], '64.80deg');
 assert.equal(knob.attributes['aria-label'], 'Battery 74%');
 assert.equal(setBatteryKnob(null), 74);
-assert.equal(knob.style.values['--battery-angle'], '145.80deg');
+assert.equal(knob.style.values['--battery-angle'], '64.80deg');
 delete global.document;
 
 console.log('frontend behavior tests: ok');
