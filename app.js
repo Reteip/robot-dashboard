@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const ASSET_VERSION = 'dashboard-1.4.35';
+const ASSET_VERSION = 'dashboard-1.4.36';
 const CRT_SPRITES = Object.freeze({
   powerAwake: 'assets/crt-button-power-awake.png',
   powerSleep: 'assets/crt-button-power-sleep.png',
@@ -117,6 +117,9 @@ const personality = {
   nextGazeAt: Date.now() + 8000,
   returnGazeAt: 0,
   gazeIndex: 0,
+  animationMood: 'awake',
+  motionLevel: 0,
+  motionTarget: 0,
   lastCommandSequence: 0,
   commandHappyUntil: 0,
   lastMoodSequence: 0,
@@ -156,6 +159,10 @@ function randomBetween(minimum, maximum) {
 function showExpression(face, expression, duration = 0, now = Date.now()) {
   face.dataset.expression = expression;
   personality.expressionUntil = duration ? now + duration : 0;
+}
+
+function animationBlend(elapsed, timeConstant) {
+  return 1 - Math.exp(-Math.max(0, elapsed) / Math.max(1, timeConstant));
 }
 
 function updateExpression(face, mood, now, angular = 0) {
@@ -225,13 +232,25 @@ function animateEyes(frameTime = 0) {
   if (!face) return;
   const elapsed = personality.gazeFrameAt ? Math.min(frameTime - personality.gazeFrameAt, 50) : 16;
   personality.gazeFrameAt = frameTime;
-  const blend = 1 - Math.exp(-elapsed / 115);
+  // Follow telemetry over most of its sampling interval. A very short tween
+  // reaches the target and waits, which makes even frequent ROS data look like
+  // one-second ticks.
+  const blend = animationBlend(elapsed, 360);
+  const motionBlend = animationBlend(elapsed, 240);
   personality.gazeX += (personality.gazeTargetX - personality.gazeX) * blend;
   personality.gazeY += (personality.gazeTargetY - personality.gazeY) * blend;
+  personality.motionLevel += (personality.motionTarget - personality.motionLevel) * motionBlend;
   if (Math.abs(personality.gazeTargetX - personality.gazeX) < 0.05) personality.gazeX = personality.gazeTargetX;
   if (Math.abs(personality.gazeTargetY - personality.gazeY) < 0.05) personality.gazeY = personality.gazeTargetY;
-  face.style.setProperty('--look-x', `${personality.gazeX.toFixed(2)}px`);
-  face.style.setProperty('--look-y', `${personality.gazeY.toFixed(2)}px`);
+  const activeDriftX = Math.sin(frameTime / 430) * 1.8 * personality.motionLevel;
+  const activeDriftY = Math.sin(frameTime / 310) * 2.7 * personality.motionLevel;
+  const quietAmount = personality.animationMood === 'wondering' ? 1.8 : personality.animationMood === 'awake' ? .65 : 0;
+  const quietDriftX = Math.sin(frameTime / 1450) * quietAmount;
+  const quietDriftY = Math.sin(frameTime / 1850) * quietAmount * .55;
+  const renderedX = personality.gazeX + activeDriftX + quietDriftX;
+  const renderedY = personality.gazeY + activeDriftY + quietDriftY;
+  face.style.setProperty('--look-x', `${renderedX.toFixed(2)}px`);
+  face.style.setProperty('--look-y', `${renderedY.toFixed(2)}px`);
   requestAnimationFrame(animateEyes);
 }
 
@@ -366,6 +385,8 @@ function updatePersonality(telemetry) {
   }
   personality.gazeTargetX = lookX;
   personality.gazeTargetY = lookY;
+  personality.animationMood = mood;
+  personality.motionTarget = moving ? 1 : speaking || armMoving || commandHappy ? .7 : 0;
   face.dataset.mood = mood;
   face.dataset.gaze = lookX < -12 ? 'left' : lookX > 12 ? 'right' : 'center';
   updateExpression(face, mood, now, angular);
@@ -684,6 +705,7 @@ if (typeof module !== 'undefined' && module.exports) {
       return [...robotAnimation.target];
     },
     randomBetween,
+    animationBlend,
     showExpression,
     setEyesSleeping,
     setBatteryKnob,

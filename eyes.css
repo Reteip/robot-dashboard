@@ -56,7 +56,7 @@
   inset:0;
   z-index:10001;
   pointer-events:none;
-  background:url("assets/crt-reference-overlay.png?v=dashboard-1.4.35") center/100% 100% no-repeat;
+  background:url("assets/crt-reference-overlay.png?v=dashboard-1.4.36") center/100% 100% no-repeat;
 }
 
 .dashboard[data-view="overview"] .topbar,
@@ -333,7 +333,7 @@
   border-radius:clamp(46px,3.5vw,72px) / clamp(44px,6.2vh,68px);
   pointer-events:none;
   background:
-    url("assets/crt-screen-texture.png?v=dashboard-1.4.35") center/100% 100% no-repeat,
+    url("assets/crt-screen-texture.png?v=dashboard-1.4.36") center/100% 100% no-repeat,
     radial-gradient(ellipse at 50% 47%,rgba(144,215,255,.08) 0 18%,transparent 44%),
     linear-gradient(112deg,rgba(224,245,255,.16) 0%,rgba(148,210,244,.045) 8%,transparent 22% 73%,rgba(73,148,194,.05) 88%,rgba(5,12,19,.3) 100%),
     radial-gradient(ellipse at 50% -22%,rgba(202,231,246,.18),transparent 43%),
@@ -497,8 +497,8 @@
   overflow:hidden;
   border:1px solid rgba(177,231,255,.34);
   border-radius:0;
-  -webkit-mask:url("assets/crt-eye-mask.png?v=dashboard-1.4.35") center/100% 100% no-repeat;
-  mask:url("assets/crt-eye-mask.png?v=dashboard-1.4.35") center/100% 100% no-repeat;
+  -webkit-mask:url("assets/crt-eye-mask.png?v=dashboard-1.4.36") center/100% 100% no-repeat;
+  mask:url("assets/crt-eye-mask.png?v=dashboard-1.4.36") center/100% 100% no-repeat;
   clip-path:none;
   opacity:1;
   transform:none;
@@ -525,9 +525,9 @@
     0 0 54px rgba(0,123,255,.28);
   filter:none;
   transition:
-    transform .3s cubic-bezier(.2,.8,.2,1),
-    border-radius .32s ease,
-    clip-path .32s ease,
+    transform .48s cubic-bezier(.2,.72,.2,1),
+    border-radius .48s cubic-bezier(.2,.72,.2,1),
+    clip-path .48s cubic-bezier(.2,.72,.2,1),
     opacity .25s ease,
     background .35s ease,
     box-shadow .35s ease;
@@ -569,7 +569,7 @@
   mask:none;
   transform:none;
   border-radius:22%;
-  clip-path:none;
+  clip-path:polygon(0 0,100% 0,100% 100%,82% 100%,50% 100%,18% 100%,0 100%,0 0);
 }
 
 .dashboard[data-view="overview"] .robot-face[data-expression="neutral"] .eye,
@@ -582,6 +582,7 @@
   -webkit-mask:none;
   mask:none;
   border-radius:22%;
+  clip-path:polygon(0 0,100% 0,100% 100%,82% 100%,50% 100%,18% 100%,0 100%,0 0);
 }
 .dashboard[data-view="overview"] .robot-face[data-mood="offline"] .eye {
   opacity:.78;
@@ -604,7 +605,7 @@
 .dashboard[data-view="overview"] .robot-face[data-expression="laugh"] .eye {
   -webkit-mask:none;
   mask:none;
-  clip-path:polygon(0 0,100% 0,100% 55%,82% 43%,50% 33%,18% 43%,0 55%);
+  clip-path:polygon(0 0,100% 0,100% 55%,82% 43%,50% 33%,18% 43%,0 55%,0 0);
   transform:scaleY(.92);
 }
 .dashboard[data-view="overview"] .robot-face[data-expression="tired"] .eye,
@@ -614,16 +615,16 @@
   border-radius:22%;
 }
 .dashboard[data-view="overview"] .robot-face[data-expression="tired"] .eye-left {
-  clip-path:polygon(0 48%,100% 5%,100% 100%,0 100%);
+  clip-path:polygon(0 48%,100% 5%,100% 100%,82% 100%,50% 100%,18% 100%,0 100%,0 48%);
 }
 .dashboard[data-view="overview"] .robot-face[data-expression="tired"] .eye-right {
-  clip-path:polygon(0 5%,100% 48%,100% 100%,0 100%);
+  clip-path:polygon(0 5%,100% 48%,100% 100%,82% 100%,50% 100%,18% 100%,0 100%,0 5%);
 }
 .dashboard[data-view="overview"] .robot-face[data-expression="angry"] .eye-left {
-  clip-path:polygon(0 5%,100% 48%,100% 100%,0 100%);
+  clip-path:polygon(0 5%,100% 48%,100% 100%,82% 100%,50% 100%,18% 100%,0 100%,0 5%);
 }
 .dashboard[data-view="overview"] .robot-face[data-expression="angry"] .eye-right {
-  clip-path:polygon(0 48%,100% 5%,100% 100%,0 100%);
+  clip-path:polygon(0 48%,100% 5%,100% 100%,82% 100%,50% 100%,18% 100%,0 100%,0 48%);
 }
 .dashboard[data-view="overview"] .robot-face[data-expression="half-lidded"] .eye {
   clip-path:polygon(0 38%,18% 27%,50% 32%,82% 27%,100% 38%,100% 100%,0 100%);

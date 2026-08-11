@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {
   CRT_SPRITES,
   assetUrl,
+  animationBlend,
   batteryKnobRotation,
   clamp,
   formatUptime,
@@ -18,6 +19,9 @@ assert.equal(clamp(120, 0, 100), 100);
 assert.equal(clamp(-2, 0, 100), 0);
 assert.equal(formatUptime(0), '00:00:00');
 assert.equal(formatUptime(90061), '1D 01:01:01');
+assert.equal(animationBlend(0, 360), 0);
+assert.ok(animationBlend(100, 360) > 0 && animationBlend(100, 360) < 1);
+assert.ok(animationBlend(500, 360) > animationBlend(100, 360));
 
 const pose = parseRobotPose([90, 125, 3, 0, 90, 0]);
 assert.deepEqual(pose, [0, 0, 0, 0, 0, 0]);
@@ -32,7 +36,7 @@ const face = {dataset: {}};
 showExpression(face, 'happy', 500, 1000);
 assert.equal(face.dataset.expression, 'happy');
 
-assert.equal(assetUrl('assets/example.png'), 'assets/example.png?v=dashboard-1.4.35');
+assert.equal(assetUrl('assets/example.png'), 'assets/example.png?v=dashboard-1.4.36');
 assert.equal(CRT_SPRITES.statusPressed, 'assets/crt-button-status-pressed.png');
 assert.equal(CRT_SPRITES.batteryKnob, 'assets/crt-battery-knob.png');
 
@@ -42,8 +46,8 @@ global.Image = class {
 };
 assert.equal(preloadSpriteAssets(['assets/a.png', 'assets/b.png']), 2);
 assert.deepEqual(preloaded, [
-  'assets/a.png?v=dashboard-1.4.35',
-  'assets/b.png?v=dashboard-1.4.35',
+  'assets/a.png?v=dashboard-1.4.36',
+  'assets/b.png?v=dashboard-1.4.36',
 ]);
 delete global.Image;
 
