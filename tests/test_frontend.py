@@ -1,4 +1,5 @@
 import re
+import struct
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
@@ -50,7 +51,8 @@ class FrontendContractTests(unittest.TestCase):
         combined = legacy + "\n" + self.css
         self.assertIn("justify-content:center", self.css)
         self.assertIn("gap:var(--eye-gap)", self.css)
-        self.assertIn("flex:0 0 var(--eye-size)", self.css)
+        self.assertIn("flex:0 0 var(--eye-width)", self.css)
+        self.assertIn("height:var(--eye-height)", self.css)
         self.assertNotRegex(combined, r"eye-slot:(?:first|last)-child")
         self.assertNotRegex(combined, r"eye-slot[^}]*\bleft:\s*\d")
 
@@ -62,6 +64,7 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("translate(var(--look-x),var(--look-y))", slot.group(1))
         self.assertIn("left:0", eye.group(1))
         self.assertIn("top:0", eye.group(1))
+        self.assertIn("crt-eye-mask.png", eye.group(1))
 
     def test_every_runtime_expression_has_css(self):
         expressions = set(re.findall(r"showExpression\([^,]+,\s*['\"]([^'\"]+)", self.app))
@@ -76,9 +79,53 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("prefers-reduced-motion:reduce", self.css)
         self.assertIn("kr-voltage-sweep", self.css)
         self.assertIn("kr-eye-blink", self.css)
+        self.assertIn("kr-phosphor-breathe", self.css)
+
+    def test_crt_treatment_is_overview_only(self):
+        crt_selectors = [
+            selector.strip()
+            for selector in re.findall(r"([^{}]+)\{", self.css)
+            if "crt-display-effects" in selector or "crt-glass-bulge" in selector
+        ]
+        self.assertTrue(crt_selectors)
+        for selector in crt_selectors:
+            if selector == ".crt-display-effects,\n.crt-glass-bulge":
+                continue
+            self.assertIn('data-view="overview"', selector)
+        self.assertNotIn('data-view="status"] .crt', self.css)
+        self.assertRegex(self.css, r"\.crt-display-effects,\s*\n\.crt-glass-bulge\s*\{[^}]*display:none")
+
+    def test_crt_reference_overlay_asset_exists(self):
+        overlay = ROOT / "assets" / "crt-reference-overlay.png"
+        texture = ROOT / "assets" / "crt-screen-texture.png"
+        mask = ROOT / "assets" / "crt-eye-mask.png"
+        preview = ROOT / "assets" / "crt-preview.png"
+        self.assertTrue(overlay.exists())
+        self.assertTrue(texture.exists())
+        self.assertTrue(mask.exists())
+        self.assertTrue(preview.exists())
+        self.assertIn("assets/crt-reference-overlay.png", self.css)
+        self.assertIn("assets/crt-screen-texture.png", self.css)
+        self.assertIn("assets/crt-eye-mask.png", self.css)
+        self.assertIn('data-expression="wide"', self.css)
+        self.assertIn('data-expression="curious-left"', self.css)
+        self.assertIn("--crt-screen-left:5.144vw", self.css)
+        self.assertIn("--crt-screen-bottom:20.51vh", self.css)
+        self.assertEqual(self._png_info(overlay), (1672, 941, 6))
+        self.assertEqual(self._png_info(texture), (1500, 670, 6))
+        self.assertEqual(self._png_info(mask), (128, 104, 0))
+        self.assertEqual(self._png_info(preview), (1672, 941, 6))
+
+    def _png_info(self, path):
+        data = path.read_bytes()
+        self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(data[12:16], b"IHDR")
+        width, height = struct.unpack(">II", data[16:24])
+        color_type = data[25]
+        return width, height, color_type
 
     def test_cache_version_is_consistent(self):
-        version = "dashboard-1.0.0"
+        version = "dashboard-1.4.17"
         files = ["index.html", "server.py", "kiosk.py", "launch-dashboard.sh"]
         for name in files:
             self.assertIn(version, (ROOT / name).read_text(encoding="utf-8"), name)

@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#07110f">
   <title>KruitbosRos · Robot Overview</title>
-  <link rel="stylesheet" href="styles.css?v=dashboard-1.0.0">
-  <link rel="stylesheet" href="status.css?v=dashboard-1.0.0">
-  <link rel="stylesheet" href="eyes.css?v=dashboard-1.0.0">
+  <link rel="stylesheet" href="styles.css?v=dashboard-1.4.17">
+  <link rel="stylesheet" href="status.css?v=dashboard-1.4.17">
+  <link rel="stylesheet" href="eyes.css?v=dashboard-1.4.17">
 </head>
 <body>
   <main class="dashboard">
+    <div class="crt-display-effects" aria-hidden="true"></div>
+    <div class="crt-glass-bulge" aria-hidden="true"></div>
     <header class="topbar">
       <a class="brand" href="#" aria-label="M3 Pro dashboard home">
         <span class="brand-mark"><i></i><i></i><i></i></span>
@@ -231,6 +233,8 @@
     </section>
 
     <nav class="touch-nav" aria-label="Dashboard sections">
+      <span class="crt-console-control crt-power" aria-hidden="true"><i></i></span>
+      <span class="crt-console-control crt-mode-label" aria-hidden="true">EYES</span>
       <button class="nav-button active" type="button" data-view="overview" aria-pressed="true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="7" width="8" height="7" rx="3.5"/><rect x="14" y="7" width="8" height="7" rx="3.5"/></svg>
         <span>EYES</span>
@@ -239,6 +243,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
         <span>ROBOT STATUS</span>
       </button>
+      <span class="crt-console-control crt-knob" aria-hidden="true"><i></i></span>
     </nav>
 
     <footer>
@@ -258,6 +263,6 @@
       <button id="confirm-exit" type="button">EXIT TO DESKTOP</button>
     </div>
   </dialog>
-  <script src="app.js?v=dashboard-1.0.0"></script>
+  <script src="app.js?v=dashboard-1.4.17"></script>
 </body>
 </html>

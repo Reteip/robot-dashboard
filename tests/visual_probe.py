@@ -121,10 +121,12 @@ def loaded(webview: WebKit2.WebView, event: WebKit2.LoadEvent) -> None:
           face.dataset.mood = moodFor(expression);
           const eyeNodes = [...document.querySelectorAll('.eye')];
           const boxes = eyeNodes.map(node => node.getBoundingClientRect());
+          const eyeStyle = getComputedStyle(eyeNodes[0]);
           expressionReport[expression] = {
             insideViewport: boxes.every(box => box.left >= -1 && box.right <= innerWidth + 1 && box.top >= -1 && box.bottom <= innerHeight + 1),
             nonzero: boxes.every(box => box.width > 1 && box.height > 1),
-            eyeAnimation: getComputedStyle(eyeNodes[0]).animationName,
+            eyeAnimation: eyeStyle.animationName,
+            maskImage: eyeStyle.webkitMaskImage || eyeStyle.maskImage,
             slotAnimation: getComputedStyle(slots[0]).animationName,
           };
         }
@@ -142,6 +144,7 @@ def loaded(webview: WebKit2.WebView, event: WebKit2.LoadEvent) -> None:
             return rect.top >= contentRect.top - 1 && rect.bottom <= contentRect.bottom + 1;
           }),
           visibleCards: visibleCards.length,
+          crtLayerHidden: getComputedStyle(document.querySelector('.crt-glass-bulge')).display === 'none',
         };
         return JSON.stringify({overview, status, viewport:{width:innerWidth,height:innerHeight}});
       })()
@@ -185,7 +188,9 @@ def main() -> int:
         status["noScroll"],
         status["cardsInside"],
         status["visibleCards"] >= 10,
+        status["crtLayerHidden"],
         all(item["insideViewport"] and item["nonzero"] for item in overview["expressions"].values()),
+        all("crt-eye-mask.png" in item["maskImage"] for item in overview["expressions"].values()),
     ]
     expected_animations = {
         "excited": "kr-eye-excited",
