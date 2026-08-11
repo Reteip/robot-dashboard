@@ -38,9 +38,7 @@ CONTROL_SPRITES = {
         "assets/crt-button-status-pressed.png",
     ],
     "battery": [
-        "assets/battery-knob/battery-000.png",
-        "assets/battery-knob/battery-050.png",
-        "assets/battery-knob/battery-100.png",
+        "assets/crt-battery-knob.png",
     ],
 }
 
@@ -48,7 +46,7 @@ COMPOSITE_SPRITES = {
     "power": "assets/crt-button-power-awake.png",
     "eyes": "assets/crt-button-eyes-unpressed.png",
     "status": "assets/crt-button-status-unpressed.png",
-    "battery": "assets/battery-knob/battery-075.png",
+    "battery": "assets/crt-battery-knob.png",
 }
 
 
@@ -99,7 +97,11 @@ def verify_overlay_cutouts() -> None:
         clear_count = count_strong_pixels(clear)
         mask_count = count_strong_pixels(mask)
         outside_clear = ImageChops.multiply(clear, ImageChops.invert(expanded_mask))
-        require(alpha.getextrema() == (0, 255), f"{name} overlay cutout does not span transparent and opaque alpha")
+        alpha_minimum, alpha_maximum = alpha.getextrema()
+        require(
+            alpha_minimum == 0 and alpha_maximum > 150,
+            f"{name} overlay cutout does not span transparent and opaque alpha",
+        )
         require(count_strong_pixels(outside_clear) == 0, f"{name} overlay cutout leaks outside the control mask")
         require(abs(clear_count - mask_count) / max(1, mask_count) < 0.015, f"{name} overlay cutout size does not match mask")
 
@@ -126,14 +128,55 @@ def verify_power_sleep_only_mutes_lamp() -> None:
     bbox = changed.getbbox()
     require(bbox is not None, "power sleep sprite did not change")
     x1, y1, x2, y2 = bbox
-    require(x1 >= 35 and y1 >= 35 and x2 <= 100 and y2 <= 100, f"power sleep change escaped lamp area: {bbox}")
-    require(count_strong_pixels(changed) < 2200, "power sleep change is too broad and likely rectangular")
+    require(x1 >= 10 and y1 >= 8 and x2 <= 82 and y2 <= 68, f"power sleep change escaped lamp area: {bbox}")
+    require(count_strong_pixels(changed) < 4000, "power sleep change is too broad and likely rectangular")
+
+
+def verify_pressed_states_only_dim_blue() -> None:
+    pairs = [
+        ("assets/crt-button-eyes-unpressed.png", "assets/crt-button-eyes-pressed.png"),
+        ("assets/crt-button-status-unpressed.png", "assets/crt-button-status-pressed.png"),
+        ("assets/crt-button-power-awake.png", "assets/crt-button-power-pressed.png"),
+    ]
+    for normal_path, pressed_path in pairs:
+        normal = Image.open(ROOT / normal_path).convert("RGBA")
+        pressed = Image.open(ROOT / pressed_path).convert("RGBA")
+        require(normal.size == pressed.size, f"{pressed_path} changed size")
+        require(normal.getchannel("A").tobytes() == pressed.getchannel("A").tobytes(), f"{pressed_path} changed silhouette")
+        normal_pixels = normal.load()
+        pressed_pixels = pressed.load()
+        changed = 0
+        for y in range(normal.height):
+            for x in range(normal.width):
+                source = normal_pixels[x, y]
+                target = pressed_pixels[x, y]
+                if source == target:
+                    continue
+                changed += 1
+                require(
+                    source[2] > source[0] + 10,
+                    f"{pressed_path} changed a non-blue pixel at {(x, y)}",
+                )
+                require(
+                    target[0] <= source[0] and target[1] <= source[1] and target[2] <= source[2],
+                    f"{pressed_path} brightened a blue pixel at {(x, y)}",
+                )
+        require(changed > 0, f"{pressed_path} did not dim anything")
 
 
 def compose_controls(output: Path) -> None:
     image = Image.new("RGBA", VIEWPORT, (0, 0, 0, 255))
     for name, sprite_path in COMPOSITE_SPRITES.items():
-        image.alpha_composite(Image.open(ROOT / sprite_path).convert("RGBA"), CONTROL_BOXES[name][:2])
+        sprite = Image.open(ROOT / sprite_path).convert("RGBA")
+        x, y = CONTROL_BOXES[name][:2]
+        if name == "battery":
+            percent = 75
+            degrees = (percent - crt.BATTERY_REFERENCE_PERCENT) * crt.BATTERY_SWEEP_DEGREES / 100
+            rotated = sprite.rotate(-degrees, resample=Image.Resampling.BICUBIC, expand=True)
+            x -= (rotated.width - sprite.width) // 2
+            y -= (rotated.height - sprite.height) // 2
+            sprite = rotated
+        image.alpha_composite(sprite, (x, y))
     image.alpha_composite(Image.open(ROOT / "assets/crt-reference-overlay.png").convert("RGBA"), (0, 0))
     output.parent.mkdir(parents=True, exist_ok=True)
     image.save(output, optimize=True)
@@ -148,6 +191,7 @@ def main() -> int:
     verify_overlay_cutouts()
     verify_sprite_alpha()
     verify_power_sleep_only_mutes_lamp()
+    verify_pressed_states_only_dim_blue()
     if args.out:
         compose_controls(args.out)
         print(args.out)

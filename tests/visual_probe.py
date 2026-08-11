@@ -288,10 +288,10 @@ def main() -> int:
         overview["expressions"]["confused"]["slotAnimation"] == "kr-confused",
     ])
     expected_boxes = {
-        "power": (170, 915, 122, 115),
-        "eyes": (386, 940, 244, 85),
-        "status": (1274, 940, 271, 85),
-        "battery": (1632, 912, 118, 118),
+        "power": (177, 898, 97, 79),
+        "eyes": (346, 893, 290, 98),
+        "status": (1257, 897, 292, 94),
+        "battery": (1664, 917, 80, 67),
     }
     controls = overview["crtControls"]
     for name, expected in expected_boxes.items():

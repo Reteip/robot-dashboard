@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const ASSET_VERSION = 'dashboard-1.4.31';
+const ASSET_VERSION = 'dashboard-1.4.32';
 const CRT_SPRITES = Object.freeze({
   powerAwake: 'assets/crt-button-power-awake.png',
   powerSleep: 'assets/crt-button-power-sleep.png',
@@ -8,8 +8,11 @@ const CRT_SPRITES = Object.freeze({
   eyesPressed: 'assets/crt-button-eyes-pressed.png',
   statusUnpressed: 'assets/crt-button-status-unpressed.png',
   statusPressed: 'assets/crt-button-status-pressed.png',
+  batteryKnob: 'assets/crt-battery-knob.png',
 });
 const STATIC_CRT_SPRITES = Object.freeze(Object.values(CRT_SPRITES));
+const BATTERY_KNOB_REFERENCE_PERCENT = 20;
+const BATTERY_KNOB_SWEEP_DEGREES = 270;
 
 function assetUrl(path) {
   return `${path}?v=${ASSET_VERSION}`;
@@ -63,13 +66,20 @@ function coercePercent(value) {
   return Math.max(0, Math.min(100, Math.round(number)));
 }
 
+function batteryKnobRotation(percent) {
+  return (percent - BATTERY_KNOB_REFERENCE_PERCENT) * BATTERY_KNOB_SWEEP_DEGREES / 100;
+}
+
 function setBatteryKnob(value) {
   const pct = coercePercent(value);
   const knob = $('battery-knob');
   if (pct == null || !knob) return lastBatteryPercent;
-  if (lastBatteryPercent === pct && knob.dataset?.assetPath) return pct;
+  if (lastBatteryPercent === pct) return pct;
   lastBatteryPercent = pct;
-  setSpriteSource('battery-knob', `assets/battery-knob/battery-${String(pct).padStart(3, '0')}.png`);
+  if (knob.style) {
+    knob.style.setProperty('--battery-angle', `${batteryKnobRotation(pct).toFixed(2)}deg`);
+  }
+  knob.setAttribute?.('aria-label', `Battery ${pct}%`);
   return pct;
 }
 function updateClock() {
@@ -601,6 +611,7 @@ if (typeof module !== 'undefined' && module.exports) {
     showExpression,
     setEyesSleeping,
     setBatteryKnob,
+    batteryKnobRotation,
     assetUrl,
     preloadSpriteAssets,
     CRT_SPRITES,

@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {
   CRT_SPRITES,
   assetUrl,
+  batteryKnobRotation,
   clamp,
   formatUptime,
   parseRobotPose,
@@ -31,8 +32,9 @@ const face = {dataset: {}};
 showExpression(face, 'happy', 500, 1000);
 assert.equal(face.dataset.expression, 'happy');
 
-assert.equal(assetUrl('assets/example.png'), 'assets/example.png?v=dashboard-1.4.31');
+assert.equal(assetUrl('assets/example.png'), 'assets/example.png?v=dashboard-1.4.32');
 assert.equal(CRT_SPRITES.statusPressed, 'assets/crt-button-status-pressed.png');
+assert.equal(CRT_SPRITES.batteryKnob, 'assets/crt-battery-knob.png');
 
 const preloaded = [];
 global.Image = class {
@@ -40,17 +42,30 @@ global.Image = class {
 };
 assert.equal(preloadSpriteAssets(['assets/a.png', 'assets/b.png']), 2);
 assert.deepEqual(preloaded, [
-  'assets/a.png?v=dashboard-1.4.31',
-  'assets/b.png?v=dashboard-1.4.31',
+  'assets/a.png?v=dashboard-1.4.32',
+  'assets/b.png?v=dashboard-1.4.32',
 ]);
 delete global.Image;
 
-const knob = {src: ''};
+assert.equal(batteryKnobRotation(20), 0);
+assert.equal(batteryKnobRotation(0), -54);
+assert.equal(batteryKnobRotation(100), 216);
+
+const knob = {
+  src: '',
+  style: {
+    values: {},
+    setProperty(name, value) { this.values[name] = value; },
+  },
+  attributes: {},
+  setAttribute(name, value) { this.attributes[name] = value; },
+};
 global.document = {getElementById: (id) => id === 'battery-knob' ? knob : null};
 assert.equal(setBatteryKnob(73.6), 74);
-assert.match(knob.src, /battery-074\.png\?v=dashboard-1\.4\.31/);
+assert.equal(knob.style.values['--battery-angle'], '145.80deg');
+assert.equal(knob.attributes['aria-label'], 'Battery 74%');
 assert.equal(setBatteryKnob(null), 74);
-assert.match(knob.src, /battery-074\.png\?v=dashboard-1\.4\.31/);
+assert.equal(knob.style.values['--battery-angle'], '145.80deg');
 delete global.document;
 
 console.log('frontend behavior tests: ok');

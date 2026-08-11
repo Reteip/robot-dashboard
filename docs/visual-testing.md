@@ -8,23 +8,23 @@ The Eyes view is made from four visual layers:
 
 1. Live HTML/CSS eyes.
 2. Generated CRT screen textures and eye mask assets in `assets/`.
-3. Separate generated button-state images rendered as visual-only `<img>` sprites for the CRT controls.
-4. `assets/crt-reference-overlay.png`, a photo-derived cabinet/glass overlay generated from the supplied reference image, with transparent holes for the screen and controls.
+3. Separate source-derived button/knob images rendered as visual-only `<img>` sprites for the CRT controls.
+4. `assets/crt-reference-overlay.png`, a photo-derived cabinet/glass overlay generated from the supplied source overlay, with transparent holes for the screen and controls.
 
 The overlay is not interactive UI. Treat it as cabinet/glass dressing only. The visible CRT buttons should come from separate PNG state assets placed behind matching transparent holes in the overlay. The actual HTML buttons in the Eyes view are invisible hit areas only; do not let them paint text, rings, backgrounds, borders, shadows, or active-state transforms.
 
-The control coordinates are expressed once in `eyes.css` as reference-derived CSS variables from the 1920×1080 CRT artwork. The same coordinates place the visual sprites and their transparent hit areas. Static control sprites are preloaded in `index.html` and `app.js`; JavaScript should swap `<img src>` values only when the requested sprite path changes.
+The control coordinates are expressed once in `eyes.css` as source-derived CSS variables from the 1920×1080 CRT artwork. The same coordinates place the visual sprites and their transparent hit areas. Static control sprites are preloaded in `index.html` and `app.js`; JavaScript should swap `<img src>` values only for button states. The battery must stay as one `<img>` and rotate with CSS.
 
 Current intended CRT button symbols:
 
 - Eyes: `[o_o]`
 - Robot Status: `[|=|]`
 - The left power button toggles Eyes sleep/wake. Its lamp is dim/off while sleeping.
-- The right circular knob is an image-based battery indicator from 0–100%.
+- The right circular knob is one source sprite. Its current image orientation represents roughly 20%; JavaScript rotates it around its center between the static 0 and 100 markers.
 
 ## Regenerate CRT assets
 
-Regenerate assets after editing `tools/build_crt_assets.py` or replacing the reference image:
+Regenerate assets after editing `tools/build_crt_assets.py` or replacing the source images in `assets/source-crt/`:
 
 ```sh
 python3 tools/build_crt_assets.py
@@ -38,7 +38,7 @@ Generated files:
 - `assets/crt-button-eyes-unpressed.png` and `assets/crt-button-eyes-pressed.png` — Eyes button state images with `[o_o]` baked in.
 - `assets/crt-button-status-unpressed.png` and `assets/crt-button-status-pressed.png` — Robot Status button state images with `[|=|]` baked in.
 - `assets/crt-button-power-awake.png`, `assets/crt-button-power-sleep.png`, and `assets/crt-button-power-pressed.png` — power button state images.
-- `assets/battery-knob/battery-000.png` through `assets/battery-knob/battery-100.png` — battery knob frames.
+- `assets/crt-battery-knob.png` — one knob sprite, rotated by CSS from battery percentage.
 - `assets/crt-preview.png` — static reference preview for quick inspection.
 
 Important: the cabinet overlay must have real non-rectangular transparent holes for controls, and the separate button images must use exactly the same masks. Avoid CSS-generated visible text, CSS background-image buttons, SVG rings, or rectangular insert panes; they create blocks that do not follow the CRT perspective.
@@ -46,13 +46,13 @@ Important: the cabinet overlay must have real non-rectangular transparent holes 
 Button labels are part of the PNG sprites. Preserve the supplied crop/text geometry, then derive button states from that image:
 
 - unpressed: physical cap with a lowered, baked cyan label glow visible;
-- pressed: same cap position, darker/dimmer, with label glow suppressed;
+- pressed: same cap position and same material pixels, but blue/cyan pixels dimmer;
 - power sleeping: same physical power button with the blue lamp dim/off.
 
 Do not redraw the visible labels in CSS, and do not add a rectangular HTML/CSS label plate over the photo button.
 Do not move the button in CSS for `:active`; swap the sprite image at the exact same box so the frame cutout stays aligned.
 
-The battery knob is also sprite-based. Generate all 101 frames, `battery-000.png` through `battery-100.png`, with a dim recessed rear/top rail and a brighter lower/front segment so the indicator appears to wrap around/behind the physical knob. JavaScript updates the knob `<img src>`; it must not draw a CSS/SVG ring. Missing battery telemetry should keep showing the last known frame instead of resetting to `battery-000.png`.
+The battery knob is also sprite-based, but it is not frame-based. JavaScript should set `--battery-angle` on `#battery-knob` using the 20% source orientation as the zero-rotation reference. It must not draw a CSS/SVG ring or swap to `battery-000.png` style frame assets. Missing battery telemetry should keep showing the last known rotation instead of resetting.
 
 ## Normal automated test pass
 
