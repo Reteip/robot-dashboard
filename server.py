@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 STARTED = time.monotonic()
-DASHBOARD_VERSION = "dashboard-1.4.28"
+DASHBOARD_VERSION = "dashboard-1.4.31"
 
 
 def read_text(path: str, default: str = "") -> str:

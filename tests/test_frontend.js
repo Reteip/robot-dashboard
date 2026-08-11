@@ -31,7 +31,7 @@ const face = {dataset: {}};
 showExpression(face, 'happy', 500, 1000);
 assert.equal(face.dataset.expression, 'happy');
 
-assert.equal(assetUrl('assets/example.png'), 'assets/example.png?v=dashboard-1.4.28');
+assert.equal(assetUrl('assets/example.png'), 'assets/example.png?v=dashboard-1.4.31');
 assert.equal(CRT_SPRITES.statusPressed, 'assets/crt-button-status-pressed.png');
 
 const preloaded = [];
@@ -40,17 +40,17 @@ global.Image = class {
 };
 assert.equal(preloadSpriteAssets(['assets/a.png', 'assets/b.png']), 2);
 assert.deepEqual(preloaded, [
-  'assets/a.png?v=dashboard-1.4.28',
-  'assets/b.png?v=dashboard-1.4.28',
+  'assets/a.png?v=dashboard-1.4.31',
+  'assets/b.png?v=dashboard-1.4.31',
 ]);
 delete global.Image;
 
 const knob = {src: ''};
 global.document = {getElementById: (id) => id === 'battery-knob' ? knob : null};
 assert.equal(setBatteryKnob(73.6), 74);
-assert.match(knob.src, /battery-074\.png\?v=dashboard-1\.4\.28/);
+assert.match(knob.src, /battery-074\.png\?v=dashboard-1\.4\.31/);
 assert.equal(setBatteryKnob(null), 74);
-assert.match(knob.src, /battery-074\.png\?v=dashboard-1\.4\.28/);
+assert.match(knob.src, /battery-074\.png\?v=dashboard-1\.4\.31/);
 delete global.document;
 
 console.log('frontend behavior tests: ok');

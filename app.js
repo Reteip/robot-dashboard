@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const ASSET_VERSION = 'dashboard-1.4.28';
+const ASSET_VERSION = 'dashboard-1.4.31';
 const CRT_SPRITES = Object.freeze({
   powerAwake: 'assets/crt-button-power-awake.png',
   powerSleep: 'assets/crt-button-power-sleep.png',

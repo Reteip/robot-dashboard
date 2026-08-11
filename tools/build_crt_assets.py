@@ -6,7 +6,7 @@ from __future__ import annotations
 import math
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,10 +21,7 @@ EYES_BUTTON_BOX = (386, 940, 630, 1025)
 STATUS_BUTTON_BOX = (1274, 940, 1545, 1025)
 BATTERY_KNOB_BOX = (1632, 912, 1750, 1030)
 
-POWER_LIGHT_BOX = (204, 940, 259, 997)
 TEXT_FONT = Path("/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf")
-
-
 def antialias_mask(size: tuple[int, int], draw_shape, scale: int = 4) -> Image.Image:
     big = (size[0] * scale, size[1] * scale)
     mask = Image.new("L", big, 0)
@@ -66,19 +63,19 @@ def control_masks() -> dict[str, tuple[tuple[int, int, int, int], Image.Image]]:
     return {
         "power": (
             POWER_BUTTON_BOX,
-            rounded_rect_mask(power_size, (16, 14, 108, 108), 13),
+            rounded_rect_mask(power_size, (16, 14, 108, 108), 14),
         ),
         "eyes": (
             EYES_BUTTON_BOX,
-            polygon_mask(eyes_size, [(4, 14), (237, 7), (243, 80), (7, 84), (0, 24)]),
+            rounded_rect_mask(eyes_size, (3, 7, 241, 83), 15),
         ),
         "status": (
             STATUS_BUTTON_BOX,
-            polygon_mask(status_size, [(5, 13), (262, 6), (270, 80), (4, 84), (0, 24)]),
+            rounded_rect_mask(status_size, (3, 7, 268, 83), 15),
         ),
         "battery": (
             BATTERY_KNOB_BOX,
-            ellipse_mask(knob_size, (9, 8, 111, 112)),
+            ellipse_mask(knob_size, (3, 3, 115, 115)),
         ),
     }
 
@@ -94,6 +91,303 @@ def clip_to_mask(image: Image.Image, mask: Image.Image) -> Image.Image:
     alpha = result.getchannel("A")
     result.putalpha(Image.composite(alpha, Image.new("L", result.size, 0), mask))
     return result
+
+
+def ui_font(size: int) -> ImageFont.ImageFont:
+    if TEXT_FONT.exists():
+        return ImageFont.truetype(str(TEXT_FONT), size)
+    return ImageFont.load_default()
+
+
+def blend_pixel(existing: tuple[int, int, int, int], color: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    src_alpha = color[3] / 255
+    dst_alpha = existing[3] / 255
+    out_alpha = src_alpha + dst_alpha * (1 - src_alpha)
+    if out_alpha <= 0:
+        return 0, 0, 0, 0
+    channels = [
+        int((color[index] * src_alpha + existing[index] * dst_alpha * (1 - src_alpha)) / out_alpha)
+        for index in range(3)
+    ]
+    return channels[0], channels[1], channels[2], int(out_alpha * 255)
+
+
+def textured_fill(size: tuple[int, int], mask: Image.Image, *, pressed: bool = False) -> Image.Image:
+    """Create one continuous dark plastic face; no centered label plate."""
+    width, height = size
+    pixels = Image.new("RGBA", size, (0, 0, 0, 0))
+    mask_pixels = mask.load()
+    out = pixels.load()
+    for y in range(height):
+        vertical = y / max(1, height - 1)
+        for x in range(width):
+            alpha = mask_pixels[x, y]
+            if not alpha:
+                continue
+            horizontal = x / max(1, width - 1)
+            edge = max(0.0, 1.0 - min(x, width - 1 - x, y, height - 1 - y) / max(1, min(width, height) * 0.24))
+            center = 1.0 - min(1.0, abs(horizontal - 0.5) * 1.8)
+            noise = ((x * 37 + y * 61 + (x * y) % 29) % 23) - 11
+            base = 19 + int(11 * (1 - vertical)) + int(6 * center) + int(noise * 0.28)
+            red = max(4, base - 5 - int(edge * 10))
+            green = max(6, base - 2 - int(edge * 9))
+            blue = max(8, base + 2 - int(edge * 8))
+            if pressed:
+                red = int(red * 0.58)
+                green = int(green * 0.58)
+                blue = int(blue * 0.62)
+            out[x, y] = red, green, blue, alpha
+    return pixels
+
+
+DOT_MATRIX = {
+    "[": [
+        "111",
+        "100",
+        "100",
+        "100",
+        "100",
+        "100",
+        "111",
+    ],
+    "]": [
+        "111",
+        "001",
+        "001",
+        "001",
+        "001",
+        "001",
+        "111",
+    ],
+    "o": [
+        "01110",
+        "10001",
+        "10001",
+        "10001",
+        "10001",
+        "10001",
+        "01110",
+    ],
+    "_": [
+        "00000",
+        "00000",
+        "00000",
+        "00000",
+        "00000",
+        "00000",
+        "11111",
+    ],
+    "|": [
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+        "1",
+    ],
+    "=": [
+        "00000",
+        "00000",
+        "11111",
+        "00000",
+        "11111",
+        "00000",
+        "00000",
+    ],
+}
+
+
+def dot_matrix_size(text: str) -> tuple[int, int]:
+    columns = sum(len(DOT_MATRIX[character][0]) for character in text) + max(0, len(text) - 1)
+    return columns, 7
+
+
+def draw_dot_matrix_label(
+    image: Image.Image,
+    text: str,
+    panel: tuple[int, int, int, int],
+    *,
+    active: bool,
+) -> None:
+    columns, rows = dot_matrix_size(text)
+    panel_width = panel[2] - panel[0]
+    panel_height = panel[3] - panel[1]
+    step = max(3, min(5, int(min(panel_width / columns, panel_height / rows))))
+    dot = max(2, int(step * 0.58))
+    label_width = columns * step - (step - dot)
+    label_height = rows * step - (step - dot)
+    x = panel[0] + (panel_width - label_width) / 2
+    y = panel[1] + (panel_height - label_height) / 2
+
+    mask = Image.new("L", image.size, 0)
+    draw = ImageDraw.Draw(mask)
+    cursor = x
+    for character in text:
+        glyph = DOT_MATRIX[character]
+        for row, bits in enumerate(glyph):
+            for column, bit in enumerate(bits):
+                if bit != "1":
+                    continue
+                left = round(cursor + column * step)
+                top = round(y + row * step)
+                draw.rounded_rectangle(
+                    (left, top, left + dot, top + dot),
+                    radius=max(1, dot // 3),
+                    fill=255,
+                )
+        cursor += (len(glyph[0]) + 1) * step
+
+    if active:
+        wide_glow = Image.new("RGBA", image.size, (0, 0, 0, 0))
+        wide_glow.putalpha(mask.filter(ImageFilter.GaussianBlur(5.2)).point(lambda value: min(92, int(value * 0.46))))
+        glow_color = Image.new("RGBA", image.size, (12, 127, 255, 0))
+        glow_color.putalpha(wide_glow.getchannel("A"))
+        image.alpha_composite(glow_color)
+
+        tight_glow = Image.new("RGBA", image.size, (0, 0, 0, 0))
+        tight_glow.putalpha(mask.filter(ImageFilter.GaussianBlur(1.6)).point(lambda value: min(190, int(value * 0.86))))
+        tight_color = Image.new("RGBA", image.size, (49, 183, 255, 0))
+        tight_color.putalpha(tight_glow.getchannel("A"))
+        image.alpha_composite(tight_color)
+
+        color = (128, 230, 255, 255)
+        highlight = (232, 252, 255, 118)
+    else:
+        color = (45, 110, 145, 172)
+        highlight = (88, 158, 196, 72)
+
+    body = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    body_pixels = body.load()
+    mask_pixels = mask.load()
+    for py in range(image.height):
+        for px in range(image.width):
+            alpha = mask_pixels[px, py]
+            if not alpha:
+                continue
+            body_pixels[px, py] = (*color[:3], int(alpha * color[3] / 255))
+    image.alpha_composite(body)
+
+    shine = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    shine_pixels = shine.load()
+    for py in range(image.height):
+        for px in range(image.width):
+            alpha = mask_pixels[px, py]
+            if not alpha:
+                continue
+            if ((px + py) % 5) == 0:
+                shine_pixels[px, py] = (*highlight[:3], int(alpha * highlight[3] / 255))
+    image.alpha_composite(shine)
+
+
+def build_button_cap_base(
+    size: tuple[int, int],
+    mask: Image.Image,
+    *,
+    pressed: bool = False,
+) -> tuple[Image.Image, Image.Image]:
+    """Build a continuous beveled plastic button cap and return it with its alpha."""
+    width, height = size
+    outer = rounded_rect_mask(size, (3, 4, width - 4, height - 5), max(9, height // 6))
+    outer = Image.composite(outer, Image.new("L", size, 0), mask)
+    button = textured_fill(size, outer, pressed=pressed)
+
+    body_draw = ImageDraw.Draw(button, "RGBA")
+    body_draw.rounded_rectangle(
+        (7, 8, width - 8, height - 7),
+        radius=max(8, height // 7),
+        outline=(0, 0, 0, 172),
+        width=3,
+    )
+    body_draw.rounded_rectangle(
+        (13, 14, width - 14, height - 16),
+        radius=max(7, height // 8),
+        outline=(32, 43, 45, 135 if not pressed else 76),
+        width=2,
+    )
+
+    top_highlight = Image.new("RGBA", size, (0, 0, 0, 0))
+    highlight_draw = ImageDraw.Draw(top_highlight, "RGBA")
+    highlight_draw.rounded_rectangle(
+        (18, 13, width - 18, height - 19),
+        radius=max(6, height // 9),
+        outline=(164, 179, 174, 68 if not pressed else 24),
+        width=2,
+    )
+    top_highlight.putalpha(Image.composite(top_highlight.getchannel("A"), Image.new("L", size, 0), outer))
+    button.alpha_composite(top_highlight)
+
+    shadow = Image.new("RGBA", size, (0, 0, 0, 0))
+    shadow_draw = ImageDraw.Draw(shadow, "RGBA")
+    shadow_draw.rounded_rectangle(
+        (8, height - 25, width - 8, height - 4),
+        radius=max(7, height // 9),
+        fill=(0, 0, 0, 92 if not pressed else 130),
+    )
+    shadow.putalpha(Image.composite(shadow.getchannel("A").filter(ImageFilter.GaussianBlur(2.0)), Image.new("L", size, 0), outer))
+    button.alpha_composite(shadow)
+    return button, outer
+
+
+def shade_pressed_cap(button: Image.Image, outer: Image.Image) -> None:
+    shade = Image.new("RGBA", button.size, (0, 3, 6, 72))
+    shade.putalpha(Image.composite(shade.getchannel("A"), Image.new("L", button.size, 0), outer))
+    button.alpha_composite(shade)
+
+
+def build_ascii_button_sprite(
+    size: tuple[int, int],
+    mask: Image.Image,
+    text: str,
+    *,
+    pressed: bool = False,
+) -> Image.Image:
+    """Build a complete physical button cap with text projected onto its face."""
+    width, height = size
+    button, outer = build_button_cap_base(size, mask, pressed=pressed)
+
+    panel = (34, 21, width - 34, height - 24)
+    draw_dot_matrix_label(button, text, panel, active=not pressed)
+    if pressed:
+        shade_pressed_cap(button, outer)
+    return clip_to_mask(button, mask)
+
+
+def draw_power_indicator(image: Image.Image, center: tuple[int, int], *, active: bool) -> None:
+    indicator = Image.new("L", image.size, 0)
+    draw = ImageDraw.Draw(indicator)
+    cx, cy = center
+    draw.rounded_rectangle((cx - 11, cy - 8, cx + 11, cy + 11), radius=4, fill=255)
+    draw.rounded_rectangle((cx - 4, cy - 15, cx + 4, cy + 1), radius=2, fill=255)
+    if active:
+        glow = Image.new("RGBA", image.size, (42, 174, 255, 0))
+        glow.putalpha(indicator.filter(ImageFilter.GaussianBlur(5.5)).point(lambda value: min(140, int(value * 0.56))))
+        image.alpha_composite(glow)
+        body = Image.new("RGBA", image.size, (123, 222, 255, 0))
+        body.putalpha(indicator.point(lambda value: int(value * 0.92)))
+        image.alpha_composite(body)
+        shine = Image.new("RGBA", image.size, (232, 252, 255, 0))
+        shine.putalpha(indicator.filter(ImageFilter.GaussianBlur(0.35)).point(lambda value: min(115, int(value * 0.45))))
+        image.alpha_composite(shine)
+    else:
+        body = Image.new("RGBA", image.size, (18, 53, 69, 0))
+        body.putalpha(indicator.point(lambda value: int(value * 0.38)))
+        image.alpha_composite(body)
+
+
+def build_power_button_sprite(
+    size: tuple[int, int],
+    mask: Image.Image,
+    *,
+    active: bool,
+    pressed: bool = False,
+) -> Image.Image:
+    """Build the square power cap; only the center indicator changes for sleep."""
+    button, outer = build_button_cap_base(size, mask, pressed=pressed)
+    draw_power_indicator(button, (size[0] // 2, size[1] // 2 + 4), active=active and not pressed)
+    if pressed:
+        shade_pressed_cap(button, outer)
+    return clip_to_mask(button, mask)
 
 
 def cutout(alpha: Image.Image, box: tuple[int, int, int, int], mask: Image.Image) -> None:
@@ -120,365 +414,117 @@ def build_frame_overlay(source: Image.Image) -> None:
     image.save(ASSETS / "crt-reference-overlay.png", optimize=True)
 
 
-def dim_button(image: Image.Image, brightness: float = 0.58, saturation: float = 0.6) -> Image.Image:
-    rgb = image.convert("RGB")
-    rgb = ImageEnhance.Brightness(rgb).enhance(brightness)
-    rgb = ImageEnhance.Color(rgb).enhance(saturation)
-    result = rgb.convert("RGBA")
-    result.putalpha(image.getchannel("A"))
-    return result
-
-
-def pressed_button_image(image: Image.Image, mask: Image.Image) -> Image.Image:
-    """Bake a depressed physical state into a control sprite without moving it."""
-    result = dim_button(image, 0.52, 0.56)
-    width, height = result.size
-    shade = Image.new("RGBA", result.size, (0, 0, 0, 0))
-    shade_pixels = shade.load()
-    for y in range(height):
-        vertical = 1 - y / max(1, height - 1)
-        for x in range(width):
-            edge = max(0, 1 - min(x, width - 1 - x, y, height - 1 - y) / max(1, min(width, height) * 0.24))
-            alpha = int(18 + 50 * vertical + 58 * edge)
-            shade_pixels[x, y] = (0, 3, 6, alpha)
-    shade = shade.filter(ImageFilter.GaussianBlur(0.7))
-    result.alpha_composite(clip_to_mask(shade, mask))
-
-    return result
-
-
-def label_font(size: int) -> ImageFont.ImageFont:
-    if TEXT_FONT.exists():
-        return ImageFont.truetype(str(TEXT_FONT), size)
-    return ImageFont.load_default()
-
-
-def cyan_label_mask(button: Image.Image, panel: tuple[int, int, int, int]) -> Image.Image:
-    mask = Image.new("L", button.size, 0)
-    pixels = button.load()
-    mask_pixels = mask.load()
-    x1 = max(0, panel[0] - 24)
-    y1 = max(0, panel[1] - 16)
-    x2 = min(button.width, panel[2] + 24)
-    y2 = min(button.height, panel[3] + 16)
-    for y in range(y1, y2):
-        for x in range(x1, x2):
-            red, green, blue, alpha = pixels[x, y]
-            if alpha and blue > 34 and green > 28 and blue > red + 10 and green > red + 4:
-                signal = min(255, int((blue - red) * 3.2 + (green - red) * 1.8))
-                mask_pixels[x, y] = signal
-    return mask
-
-
-def erase_source_label(button: Image.Image, panel: tuple[int, int, int, int]) -> Image.Image:
-    """Erase only cyan source glyphs/glow, leaving the physical cap shape intact."""
-    result = button.copy()
-    mask = cyan_label_mask(button, panel)
-    kill = mask.filter(ImageFilter.MaxFilter(21)).filter(ImageFilter.GaussianBlur(3.8))
-    fill = Image.new("RGBA", result.size, (0, 5, 9, 0))
-    fill.putalpha(kill.point(lambda value: min(248, int(value * 1.34))))
-    result.alpha_composite(fill)
-    return result
-
-
-def draw_baked_button_label(
-    button: Image.Image,
-    text: str,
-    panel: tuple[int, int, int, int],
-    font_size: int,
-    *,
-    glow: bool,
-    y_shift: int = 7,
-) -> Image.Image:
-    """Bake lowered CRT text into a button PNG; CSS never draws this visible label."""
-    result = erase_source_label(button, panel)
-    font = label_font(font_size)
-    text_layer = Image.new("RGBA", result.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(text_layer)
-    bbox = draw.textbbox((0, 0), text, font=font)
-    text_width = bbox[2] - bbox[0]
-    text_height = bbox[3] - bbox[1]
-    x = panel[0] + (panel[2] - panel[0] - text_width) / 2 - bbox[0]
-    y = panel[1] + (panel[3] - panel[1] - text_height) / 2 - bbox[1] + y_shift
-
-    if glow:
-        glow_layer = Image.new("RGBA", result.size, (0, 0, 0, 0))
-        glow_draw = ImageDraw.Draw(glow_layer)
-        glow_draw.text((x, y), text, font=font, fill=(82, 199, 255, 220))
-        result.alpha_composite(glow_layer.filter(ImageFilter.GaussianBlur(5.0)))
-        result.alpha_composite(glow_layer.filter(ImageFilter.GaussianBlur(1.4)))
-        body = (137, 225, 255, 255)
-        highlight = (235, 250, 255, 235)
-        shadow = (0, 14, 26, 238)
-    else:
-        body = (47, 117, 151, 210)
-        highlight = (112, 182, 218, 112)
-        shadow = (0, 8, 15, 238)
-
-    draw.text((x + 2, y + 3), text, font=font, fill=shadow)
-    draw.text((x, y + 1), text, font=font, fill=(18, 82, 124, 185 if glow else 105))
-    draw.text((x, y), text, font=font, fill=body)
-    draw.text((x - 1, y - 1), text, font=font, fill=highlight)
-    result.alpha_composite(text_layer)
-    return result
-
-
-def power_sleep_image(power: Image.Image) -> Image.Image:
-    """Turn the power lamp off without painting a new rectangular plate."""
-    result = power.copy()
-    local = (
-        POWER_LIGHT_BOX[0] - POWER_BUTTON_BOX[0],
-        POWER_LIGHT_BOX[1] - POWER_BUTTON_BOX[1],
-        POWER_LIGHT_BOX[2] - POWER_BUTTON_BOX[0],
-        POWER_LIGHT_BOX[3] - POWER_BUTTON_BOX[1],
-    )
-
-    lamp_signal = cyan_label_mask(power, local)
-    muted_lamp = lamp_signal.filter(ImageFilter.MaxFilter(15)).filter(ImageFilter.GaussianBlur(2.2))
-    blocker = Image.new("RGBA", result.size, (0, 5, 9, 0))
-    blocker.putalpha(muted_lamp.point(lambda value: min(235, int(value * 1.18))))
-    result.alpha_composite(blocker)
-
-    lens = Image.new("RGBA", result.size, (0, 0, 0, 0))
-    lens_draw = ImageDraw.Draw(lens)
-    lens_draw.rounded_rectangle((local[0] + 18, local[1] + 17, local[2] - 18, local[3] - 18), radius=3, fill=(8, 18, 24, 118))
-    result.alpha_composite(lens)
-    return result
-
-
 def save_button_states(source: Image.Image) -> None:
     masks = control_masks()
 
     power_box, power_mask = masks["power"]
-    power = apply_alpha(source.crop(power_box), power_mask)
-    power.save(ASSETS / "crt-button-power-awake.png", optimize=True)
-    power_sleep_image(power).save(ASSETS / "crt-button-power-sleep.png", optimize=True)
-    pressed_button_image(power, power_mask).save(ASSETS / "crt-button-power-pressed.png", optimize=True)
+    power_size = (power_box[2] - power_box[0], power_box[3] - power_box[1])
+    build_power_button_sprite(power_size, power_mask, active=True).save(ASSETS / "crt-button-power-awake.png", optimize=True)
+    build_power_button_sprite(power_size, power_mask, active=False).save(ASSETS / "crt-button-power-sleep.png", optimize=True)
+    build_power_button_sprite(power_size, power_mask, active=False, pressed=True).save(ASSETS / "crt-button-power-pressed.png", optimize=True)
 
     eyes_box, eyes_mask = masks["eyes"]
-    eyes = apply_alpha(source.crop(eyes_box), eyes_mask)
-    eyes_panel = (36, 18, 216, 73)
-    eyes_clean = erase_source_label(eyes, eyes_panel)
-    clip_to_mask(draw_baked_button_label(eyes_clean, "[o_o]", eyes_panel, 31, glow=True, y_shift=10), eyes_mask).save(ASSETS / "crt-button-eyes-unpressed.png", optimize=True)
-    clip_to_mask(draw_baked_button_label(pressed_button_image(eyes_clean, eyes_mask), "[o_o]", eyes_panel, 31, glow=False, y_shift=10), eyes_mask).save(ASSETS / "crt-button-eyes-pressed.png", optimize=True)
+    eyes_size = (eyes_box[2] - eyes_box[0], eyes_box[3] - eyes_box[1])
+    build_ascii_button_sprite(eyes_size, eyes_mask, "[o_o]").save(ASSETS / "crt-button-eyes-unpressed.png", optimize=True)
+    build_ascii_button_sprite(eyes_size, eyes_mask, "[o_o]", pressed=True).save(ASSETS / "crt-button-eyes-pressed.png", optimize=True)
 
     status_box, status_mask = masks["status"]
-    status = apply_alpha(source.crop(status_box), status_mask)
-    status_panel = (47, 18, 231, 73)
-    status_clean = erase_source_label(status, status_panel)
-    clip_to_mask(draw_baked_button_label(status_clean, "[|=|]", status_panel, 31, glow=True, y_shift=10), status_mask).save(ASSETS / "crt-button-status-unpressed.png", optimize=True)
-    clip_to_mask(draw_baked_button_label(pressed_button_image(status_clean, status_mask), "[|=|]", status_panel, 31, glow=False, y_shift=10), status_mask).save(ASSETS / "crt-button-status-pressed.png", optimize=True)
+    status_size = (status_box[2] - status_box[0], status_box[3] - status_box[1])
+    build_ascii_button_sprite(status_size, status_mask, "[|=|]").save(ASSETS / "crt-button-status-unpressed.png", optimize=True)
+    build_ascii_button_sprite(status_size, status_mask, "[|=|]", pressed=True).save(ASSETS / "crt-button-status-pressed.png", optimize=True)
 
 
-def arc_points(
+def battery_angle(percent: int) -> float:
+    """Map 0..100 to a physical dial sweep: lower-left -> top -> lower-right."""
+    return math.radians(135 + 270 * max(0, min(100, percent)) / 100)
+
+
+def scaled_point(point: tuple[float, float], scale: int) -> tuple[int, int]:
+    return round(point[0] * scale), round(point[1] * scale)
+
+
+def dial_point(center: tuple[float, float], radius: float, angle: float) -> tuple[float, float]:
+    return center[0] + math.cos(angle) * radius, center[1] + math.sin(angle) * radius
+
+
+def draw_scaled_text_center(
+    draw: ImageDraw.ImageDraw,
+    text: str,
     center: tuple[float, float],
-    radii: tuple[float, float],
-    start: float,
-    end: float,
-    scale: int,
-) -> list[tuple[float, float]]:
-    span = max(1, abs(end - start))
-    steps = max(2, int(span / 3))
-    return [
-        (
-            (center[0] + math.cos(math.radians(start + (end - start) * i / steps)) * radii[0]) * scale,
-            (center[1] + math.sin(math.radians(start + (end - start) * i / steps)) * radii[1]) * scale,
-        )
-        for i in range(steps + 1)
-    ]
-
-
-def draw_segmented_arc(
-    layer: Image.Image,
-    center: tuple[float, float],
-    radii: tuple[float, float],
-    start: float,
-    end: float,
     *,
     scale: int,
-    width: int,
-    color: tuple[int, int, int],
-    alpha_front: int,
-    alpha_back: int,
-    front: bool | None,
-    step: int = 3,
+    size: int,
+    fill: tuple[int, int, int, int],
 ) -> None:
-    draw = ImageDraw.Draw(layer)
-    angle = start
-    while angle < end:
-        next_angle = min(end, angle + step)
-        mid = math.radians((angle + next_angle) / 2)
-        is_front = math.sin(mid) >= 0.16
-        if front is None or front == is_front:
-            depth = max(0, min(1, (math.sin(mid) + 1) / 2))
-            alpha = int(alpha_back + (alpha_front - alpha_back) * depth)
-            points = arc_points(center, radii, angle, next_angle, scale)
-            draw.line(points, fill=(*color, alpha), width=width * scale, joint="curve")
-        angle = next_angle
+    font = ui_font(size * scale)
+    bbox = draw.textbbox((0, 0), text, font=font)
+    x = center[0] * scale - (bbox[2] - bbox[0]) / 2 - bbox[0]
+    y = center[1] * scale - (bbox[3] - bbox[1]) / 2 - bbox[1]
+    draw.text((x, y), text, font=font, fill=fill)
 
 
-def build_knob_occluder(base: Image.Image) -> Image.Image:
-    size = base.size
-    occluder = Image.new("RGBA", size, (0, 0, 0, 0))
-    mask = ellipse_mask(size, (32, 27, 108, 105)).filter(ImageFilter.GaussianBlur(1.0))
-    occluder.alpha_composite(base)
-    occluder.putalpha(Image.composite(base.getchannel("A"), Image.new("L", size, 0), mask))
-    return occluder
+def build_battery_dial_frame(size: tuple[int, int], mask: Image.Image, percent: int) -> Image.Image:
+    scale = 4
+    width, height = size
+    high_size = (width * scale, height * scale)
+    center = (width / 2, height / 2)
+    frame = Image.new("RGBA", high_size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(frame, "RGBA")
+    s = scale
+
+    draw.ellipse((3 * s, 3 * s, (width - 3) * s, (height - 3) * s), fill=(4, 7, 8, 185), outline=(25, 36, 37, 180), width=2 * s)
+    draw.ellipse((13 * s, 13 * s, (width - 13) * s, (height - 13) * s), fill=(2, 4, 5, 112), outline=(6, 12, 14, 210), width=3 * s)
+
+    for tick in range(0, 101, 5):
+        angle = battery_angle(tick)
+        major = tick % 25 == 0
+        medium = tick % 10 == 0
+        outer = 52.5
+        inner = 43.5 if major else 46.0 if medium else 48.0
+        start = scaled_point(dial_point(center, inner, angle), scale)
+        end = scaled_point(dial_point(center, outer, angle), scale)
+        tick_color = (92, 169, 193, 190) if major else (38, 73, 86, 154) if medium else (24, 46, 55, 112)
+        draw.line((start, end), fill=tick_color, width=(2 if major else 1) * s)
+
+    label_color = (77, 171, 204, 188)
+    draw_scaled_text_center(draw, "0", (24, 91), scale=scale, size=7, fill=label_color)
+    draw_scaled_text_center(draw, "50", (center[0], 15), scale=scale, size=7, fill=label_color)
+    draw_scaled_text_center(draw, "100", (94, 91), scale=scale, size=6, fill=label_color)
+
+    knob_box = (31 * s, 30 * s, 88 * s, 88 * s)
+    draw.ellipse((knob_box[0] + 3 * s, knob_box[1] + 5 * s, knob_box[2] + 3 * s, knob_box[3] + 5 * s), fill=(0, 0, 0, 150))
+    draw.ellipse(knob_box, fill=(12, 13, 13, 255), outline=(42, 47, 45, 210), width=2 * s)
+    draw.ellipse((37 * s, 36 * s, 82 * s, 82 * s), fill=(20, 21, 21, 245), outline=(5, 7, 8, 210), width=2 * s)
+
+    for groove in range(0, 360, 15):
+        angle = math.radians(groove)
+        start = scaled_point(dial_point(center, 10, angle), scale)
+        end = scaled_point(dial_point(center, 23, angle), scale)
+        alpha = 38 if groove % 30 else 62
+        draw.line((start, end), fill=(76, 78, 73, alpha), width=s)
+
+    pointer_angle = battery_angle(percent)
+    pointer_back = scaled_point(dial_point(center, 7, pointer_angle + math.pi), scale)
+    pointer_tip = scaled_point(dial_point(center, 25, pointer_angle), scale)
+    glow = Image.new("RGBA", high_size, (0, 0, 0, 0))
+    glow_draw = ImageDraw.Draw(glow, "RGBA")
+    glow_draw.line((pointer_back, pointer_tip), fill=(36, 178, 255, 155), width=7 * s)
+    glow = glow.filter(ImageFilter.GaussianBlur(1.7 * s))
+    frame.alpha_composite(glow)
+    draw.line((pointer_back, pointer_tip), fill=(73, 205, 255, 255), width=3 * s)
+    draw.line((pointer_back, pointer_tip), fill=(217, 249, 255, 175), width=s)
+    draw.ellipse((54 * s, 54 * s, 64 * s, 64 * s), fill=(7, 10, 11, 245), outline=(75, 83, 79, 170), width=s)
+
+    frame = frame.resize(size, Image.Resampling.LANCZOS)
+    return clip_to_mask(frame, mask)
 
 
 def build_battery_knob_frames(source: Image.Image) -> None:
     BATTERY_ASSETS.mkdir(exist_ok=True)
     knob_box, knob_mask = control_masks()["battery"]
-    base = apply_alpha(source.crop(knob_box), knob_mask)
-    size = base.size
-    center = (65.0, 62.0)
-    radii = (43.0, 39.0)
-    scale = 4
-    occluder = build_knob_occluder(base)
+    size = (knob_box[2] - knob_box[0], knob_box[3] - knob_box[1])
     for percent in range(101):
-        frame = base.copy()
-        high_size = (size[0] * scale, size[1] * scale)
-        rail_back = Image.new("RGBA", high_size, (0, 0, 0, 0))
-        draw_segmented_arc(
-            rail_back,
-            center,
-            radii,
-            -158,
-            202,
-            scale=scale,
-            width=12,
-            color=(0, 6, 9),
-            alpha_front=115,
-            alpha_back=92,
-            front=None,
-        )
-        draw_segmented_arc(
-            rail_back,
-            center,
-            radii,
-            -158,
-            202,
-            scale=scale,
-            width=6,
-            color=(18, 55, 70),
-            alpha_front=92,
-            alpha_back=34,
-            front=False,
-        )
-        rail_back = rail_back.resize(size, Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(0.25))
-        frame.alpha_composite(clip_to_mask(rail_back, knob_mask))
-
-        rail_front = Image.new("RGBA", high_size, (0, 0, 0, 0))
-        draw_segmented_arc(
-            rail_front,
-            center,
-            radii,
-            -158,
-            202,
-            scale=scale,
-            width=10,
-            color=(1, 15, 20),
-            alpha_front=192,
-            alpha_back=0,
-            front=True,
-        )
-        draw_segmented_arc(
-            rail_front,
-            center,
-            (radii[0] - 1.5, radii[1] - 1.5),
-            -158,
-            202,
-            scale=scale,
-            width=2,
-            color=(67, 139, 164),
-            alpha_front=78,
-            alpha_back=0,
-            front=True,
-        )
-        rail_front = rail_front.resize(size, Image.Resampling.LANCZOS)
-        frame.alpha_composite(clip_to_mask(rail_front, knob_mask))
-
-        start = -158
-        end = start + 360 * percent / 100
-        fill_color = (86, 207, 255) if percent > 20 else (255, 116, 74)
-        bright_color = (204, 246, 255) if percent > 20 else (255, 214, 156)
-        back = Image.new("RGBA", high_size, (0, 0, 0, 0))
-        if percent:
-            draw_segmented_arc(
-                back,
-                center,
-                radii,
-                start,
-                end,
-                scale=scale,
-                width=11,
-                color=(0, 29, 43) if percent > 20 else (75, 18, 8),
-                alpha_front=52,
-                alpha_back=42,
-                front=False,
-            )
-            draw_segmented_arc(
-                back,
-                center,
-                radii,
-                start,
-                end,
-                scale=scale,
-                width=6,
-                color=fill_color,
-                alpha_front=82,
-                alpha_back=45,
-                front=False,
-            )
-        back = back.resize(size, Image.Resampling.LANCZOS).filter(ImageFilter.GaussianBlur(0.55))
-        frame.alpha_composite(clip_to_mask(back, knob_mask))
-        frame.alpha_composite(occluder)
-
-        front = Image.new("RGBA", high_size, (0, 0, 0, 0))
-        if percent:
-            draw_segmented_arc(
-                front,
-                center,
-                radii,
-                start,
-                end,
-                scale=scale,
-                width=12,
-                color=(1, 24, 34) if percent > 20 else (56, 10, 3),
-                alpha_front=190,
-                alpha_back=0,
-                front=True,
-            )
-            draw_segmented_arc(
-                front,
-                center,
-                radii,
-                start,
-                end,
-                scale=scale,
-                width=7,
-                color=fill_color,
-                alpha_front=245,
-                alpha_back=0,
-                front=True,
-            )
-            draw_segmented_arc(
-                front,
-                center,
-                (radii[0] - 1.8, radii[1] - 1.8),
-                start,
-                end,
-                scale=scale,
-                width=2,
-                color=bright_color,
-                alpha_front=235,
-                alpha_back=0,
-                front=True,
-            )
-        front = front.resize(size, Image.Resampling.LANCZOS)
-        glow = front.filter(ImageFilter.GaussianBlur(2.0))
-        frame.alpha_composite(clip_to_mask(glow, knob_mask))
-        frame.alpha_composite(clip_to_mask(front, knob_mask))
+        frame = build_battery_dial_frame(size, knob_mask, percent)
         frame.save(BATTERY_ASSETS / f"battery-{percent:03d}.png", optimize=True)
 
 

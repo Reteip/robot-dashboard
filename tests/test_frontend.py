@@ -126,12 +126,12 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("crt-hit-area crt-power-hit", self.html)
         self.assertRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.crt-control-sprites\s*\{[^}]*pointer-events:none")
         self.assertRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.crt-hit-area\s*\{[^}]*background:transparent")
-        self.assertIn('rel="preload" as="image" href="assets/crt-button-status-pressed.png?v=dashboard-1.4.28"', self.html)
+        self.assertIn('rel="preload" as="image" href="assets/crt-button-status-pressed.png?v=dashboard-1.4.31"', self.html)
         self.assertIn("--crt-power-x:8.8541667vw", self.css)
         self.assertIn("--crt-status-w:14.1145833vw", self.css)
         self.assertIn("contain:layout paint size style", self.css)
-        self.assertIn("clip-path:inset(10% 9% 4% 11% round 12%)", self.css)
-        self.assertIn("clip-path:polygon(2% 16%,97% 7%,100% 93%,1% 99%,0 28%)", self.css)
+        self.assertIn("clip-path:inset(12% 11% 6% 13% round 14%)", self.css)
+        self.assertIn("clip-path:inset(8% 1% 2% 1% round 18%)", self.css)
         self.assertRegex(
             self.css,
             r"\.dashboard\[data-view=\"overview\"\] \.nav-button\[data-view=\"status\"\]\s*\{[^}]*background:transparent",
@@ -161,9 +161,9 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("assets/crt-button-power-sleep.png", sprite_sources)
         self.assertIn("assets/crt-button-power-pressed.png", sprite_sources)
         self.assertIn("assets/battery-knob/battery-000.png", sprite_sources)
-        self.assertIn("assets/crt-button-eyes-unpressed.png?v=dashboard-1.4.28", self.html)
-        self.assertIn("assets/battery-knob/battery-000.png?v=dashboard-1.4.28", self.html)
-        self.assertIn("assets/crt-reference-overlay.png?v=dashboard-1.4.28", self.css)
+        self.assertIn("assets/crt-button-eyes-unpressed.png?v=dashboard-1.4.31", self.html)
+        self.assertIn("assets/battery-knob/battery-000.png?v=dashboard-1.4.31", self.html)
+        self.assertIn("assets/crt-reference-overlay.png?v=dashboard-1.4.31", self.css)
         self.assertIn('data-expression="wide"', self.css)
         self.assertIn('data-expression="curious-left"', self.css)
         self.assertIn("--crt-screen-left:5.156vw", self.css)
@@ -185,9 +185,12 @@ class FrontendContractTests(unittest.TestCase):
         asset_builder = (ROOT / "tools" / "build_crt_assets.py").read_text(encoding="utf-8")
         self.assertIn("POWER_BUTTON_BOX", asset_builder)
         self.assertIn("BATTERY_KNOB_BOX", asset_builder)
-        self.assertIn("draw_baked_button_label", asset_builder)
-        self.assertIn("erase_source_label", asset_builder)
-        self.assertIn("pressed_button_image", asset_builder)
+        self.assertIn("build_ascii_button_sprite", asset_builder)
+        self.assertIn("build_power_button_sprite", asset_builder)
+        self.assertIn("build_battery_dial_frame", asset_builder)
+        self.assertNotIn("draw_baked_button_label", asset_builder)
+        self.assertNotIn("erase_source_label", asset_builder)
+        self.assertNotIn("draw_segmented_arc", asset_builder)
         self.assertEqual(self._png_info(overlay), (1920, 1080, 6))
         self.assertEqual(self._png_info(texture), (1722, 768, 6))
         self.assertEqual(self._png_info(mask), (128, 104, 0))
@@ -206,6 +209,18 @@ class FrontendContractTests(unittest.TestCase):
         empty = Image.open(knob_dir / "battery-000.png").convert("RGBA").tobytes()
         full = Image.open(knob_dir / "battery-100.png").convert("RGBA").tobytes()
         self.assertNotEqual(empty, full)
+        empty_image = Image.open(knob_dir / "battery-000.png").convert("RGBA")
+        full_image = Image.open(knob_dir / "battery-100.png").convert("RGBA")
+        diff = ImageChops.difference(empty_image, full_image).convert("L")
+        changed = diff.point(lambda value: 255 if value > 18 else 0)
+        bbox = changed.getbbox()
+        self.assertIsNotNone(bbox)
+        x1, y1, x2, y2 = bbox
+        self.assertGreaterEqual(x1, 35)
+        self.assertGreaterEqual(y1, 30)
+        self.assertLessEqual(x2, 82)
+        self.assertLessEqual(y2, 82)
+        self.assertLess(sum(1 for value in changed.getdata() if value), 650)
 
     def test_crt_overlay_has_real_control_cutouts(self):
         overlay = Image.open(ROOT / "assets" / "crt-reference-overlay.png").convert("RGBA")
@@ -238,7 +253,7 @@ class FrontendContractTests(unittest.TestCase):
         self.assertLess(sum(1 for value in changed.getdata() if value), 2200)
 
     def test_battery_display_keeps_last_known_value(self):
-        self.assertIn("const ASSET_VERSION = 'dashboard-1.4.28'", self.app)
+        self.assertIn("const ASSET_VERSION = 'dashboard-1.4.31'", self.app)
         self.assertIn("let lastBatteryPercent = null", self.app)
         self.assertIn("let lastBatteryVoltage = null", self.app)
         self.assertIn("Showing last battery estimate", self.app)
@@ -257,7 +272,7 @@ class FrontendContractTests(unittest.TestCase):
         return width, height, color_type
 
     def test_cache_version_is_consistent(self):
-        version = "dashboard-1.4.28"
+        version = "dashboard-1.4.31"
         files = ["index.html", "server.py", "kiosk.py", "launch-dashboard.sh"]
         for name in files:
             self.assertIn(version, (ROOT / name).read_text(encoding="utf-8"), name)

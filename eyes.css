@@ -56,7 +56,7 @@
   inset:0;
   z-index:10001;
   pointer-events:none;
-  background:url("assets/crt-reference-overlay.png?v=dashboard-1.4.28") center/100% 100% no-repeat;
+  background:url("assets/crt-reference-overlay.png?v=dashboard-1.4.31") center/100% 100% no-repeat;
 }
 
 .dashboard[data-view="overview"] .topbar,
@@ -211,7 +211,7 @@
 }
 
 .dashboard[data-view="overview"] .crt-power-hit {
-  clip-path:inset(10% 9% 4% 11% round 12%);
+  clip-path:inset(12% 11% 6% 13% round 14%);
 }
 
 .dashboard[data-view="overview"] .nav-button[data-view="overview"] {
@@ -239,7 +239,7 @@
   text-shadow:none;
   pointer-events:auto;
   touch-action:manipulation;
-  clip-path:polygon(2% 16%,97% 7%,100% 93%,1% 99%,0 28%);
+  clip-path:inset(8% 1% 2% 1% round 18%);
   transform:none;
 }
 
@@ -330,7 +330,7 @@
   border-radius:clamp(46px,3.5vw,72px) / clamp(44px,6.2vh,68px);
   pointer-events:none;
   background:
-    url("assets/crt-screen-texture.png?v=dashboard-1.4.28") center/100% 100% no-repeat,
+    url("assets/crt-screen-texture.png?v=dashboard-1.4.31") center/100% 100% no-repeat,
     radial-gradient(ellipse at 50% 47%,rgba(144,215,255,.08) 0 18%,transparent 44%),
     linear-gradient(112deg,rgba(224,245,255,.16) 0%,rgba(148,210,244,.045) 8%,transparent 22% 73%,rgba(73,148,194,.05) 88%,rgba(5,12,19,.3) 100%),
     radial-gradient(ellipse at 50% -22%,rgba(202,231,246,.18),transparent 43%),
@@ -476,8 +476,8 @@
   overflow:hidden;
   border:1px solid rgba(177,231,255,.34);
   border-radius:0;
-  -webkit-mask:url("assets/crt-eye-mask.png?v=dashboard-1.4.28") center/100% 100% no-repeat;
-  mask:url("assets/crt-eye-mask.png?v=dashboard-1.4.28") center/100% 100% no-repeat;
+  -webkit-mask:url("assets/crt-eye-mask.png?v=dashboard-1.4.31") center/100% 100% no-repeat;
+  mask:url("assets/crt-eye-mask.png?v=dashboard-1.4.31") center/100% 100% no-repeat;
   clip-path:none;
   opacity:1;
   transform:none;
