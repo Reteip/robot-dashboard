@@ -19,6 +19,23 @@ class TelemetryMathTests(unittest.TestCase):
         half = math.radians(45)
         self.assertEqual(telemetry.quaternion_to_euler(0, 0, math.sin(half), math.cos(half)), [0.0, 0.0, 90.0])
 
+    def test_velocity_command_is_recorded_as_activity(self):
+        class Collector:
+            data = {"command": {"sequence": 4}}
+
+            def touch(self):
+                self.touched = True
+
+        collector = Collector()
+        message = telemetry.Twist()
+        message.linear.x = 0.25
+        message.angular.z = -0.4
+        telemetry.TelemetryNode.on_command(collector, message)
+        self.assertTrue(collector.touched)
+        self.assertEqual(collector.data["command"]["sequence"], 5)
+        self.assertTrue(collector.data["command"]["active"])
+        self.assertEqual(collector.data["command"]["linear_x"], 0.25)
+
 
 class ServerParsingTests(unittest.TestCase):
     def test_parse_tegrastats_complete_sample(self):

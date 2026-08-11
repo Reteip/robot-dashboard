@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const ASSET_VERSION = 'dashboard-1.4.32';
+const ASSET_VERSION = 'dashboard-1.4.34';
 const CRT_SPRITES = Object.freeze({
   powerAwake: 'assets/crt-button-power-awake.png',
   powerSleep: 'assets/crt-button-power-sleep.png',
@@ -109,13 +109,17 @@ const personality = {
   nextIdleExpressionAt: Date.now() + 8500,
   manualExpressionUntil: 0,
   eyesSleeping: false,
-  eyePokes: [],
-  annoyedUntil: 0,
   gazeX: 0,
   gazeY: 0,
+  gazeTargetX: 0,
+  gazeTargetY: 0,
+  gazeFrameAt: 0,
   nextGazeAt: Date.now() + 8000,
   returnGazeAt: 0,
   gazeIndex: 0,
+  lastCommandSequence: 0,
+  commandHappyUntil: 0,
+  ignoreEyeClickUntil: 0,
 };
 
 const idleExpressions = [
@@ -170,9 +174,13 @@ function updateExpression(face, mood, now, angular = 0) {
   if (mood === 'speaking') {
     showExpression(face, 'excited');
   } else if (mood === 'moving') {
-    showExpression(face, angular < -4 ? 'focus-left' : angular > 4 ? 'focus-right' : 'wide');
+    showExpression(face, 'excited');
+  } else if (mood === 'command') {
+    showExpression(face, 'happy');
   } else if (mood === 'arm') {
-    showExpression(face, 'focused');
+    showExpression(face, 'excited');
+  } else if (mood === 'wondering') {
+    showExpression(face, personality.gazeTargetX < 0 ? 'curious-left' : 'curious-right');
   } else if (mood === 'bored') {
     showExpression(face, 'half-lidded');
   } else if (mood === 'sleeping') {
@@ -203,6 +211,21 @@ function updateExpression(face, mood, now, angular = 0) {
     }
   }
   personality.lastMood = mood;
+}
+
+function animateEyes(frameTime = 0) {
+  const face = $('robot-face');
+  if (!face) return;
+  const elapsed = personality.gazeFrameAt ? Math.min(frameTime - personality.gazeFrameAt, 50) : 16;
+  personality.gazeFrameAt = frameTime;
+  const blend = 1 - Math.exp(-elapsed / 115);
+  personality.gazeX += (personality.gazeTargetX - personality.gazeX) * blend;
+  personality.gazeY += (personality.gazeTargetY - personality.gazeY) * blend;
+  if (Math.abs(personality.gazeTargetX - personality.gazeX) < 0.05) personality.gazeX = personality.gazeTargetX;
+  if (Math.abs(personality.gazeTargetY - personality.gazeY) < 0.05) personality.gazeY = personality.gazeTargetY;
+  face.style.setProperty('--look-x', `${personality.gazeX.toFixed(2)}px`);
+  face.style.setProperty('--look-y', `${personality.gazeY.toFixed(2)}px`);
+  requestAnimationFrame(animateEyes);
 }
 
 function clamp(value, minimum, maximum) {
@@ -246,6 +269,7 @@ function updatePersonality(telemetry) {
   const motion = telemetry?.motion;
   const battery = telemetry?.battery;
   const speech = telemetry?.speech;
+  const command = telemetry?.command;
   const pose = telemetry?.end_effector;
   const now = Date.now();
   const speaking = live && Boolean(speech?.speaking && speech?.text);
@@ -253,7 +277,14 @@ function updatePersonality(telemetry) {
   const angular = live && motion?.available ? Number(motion.angular_dps) || 0 : 0;
   const moving = Math.abs(linear) > 0.015 || Math.abs(angular) > 2;
   const armMoving = now < personality.armMovingUntil;
-  const active = speaking || moving || armMoving;
+  const commandSequence = Number(command?.sequence) || 0;
+  if (commandSequence && commandSequence !== personality.lastCommandSequence) {
+    personality.lastCommandSequence = commandSequence;
+    personality.commandHappyUntil = now + 1100;
+  }
+  const commandRecent = live && Number(command?.received) > 0 && now / 1000 - Number(command.received) < 1.2;
+  const commandHappy = commandRecent && now < personality.commandHappyUntil;
+  const active = speaking || moving || armMoving || commandRecent;
   if (active) personality.lastActivityAt = now;
   const inactiveFor = now - personality.lastActivityAt;
   const lowBattery = live && battery?.available && Number(battery.percent) <= 20;
@@ -274,41 +305,48 @@ function updatePersonality(telemetry) {
     mood = 'moving'; state = 'IN MOTION'; message = Math.abs(angular) > 5 ? 'Turning—wheee!' : 'On my way!';
   } else if (armMoving) {
     mood = 'arm'; state = 'ARM IN MOTION'; message = 'Careful—precision work.';
+  } else if (commandHappy) {
+    mood = 'command'; state = 'COMMAND RECEIVED'; message = 'Got it!';
   } else if (inactiveFor >= 120000) {
     mood = 'sleeping'; state = 'NAPPING'; message = 'Zzz…';
-  } else if (inactiveFor >= 30000) {
+  } else if (inactiveFor >= 35000) {
     mood = 'bored'; state = 'WAITING'; message = 'Hmm… anything fun to do?';
+  } else if (inactiveFor >= 12000) {
+    mood = 'wondering'; state = 'WONDERING'; message = 'I wonder what we’ll do next…';
+  } else if (inactiveFor >= 2500) {
+    state = 'QUIET'; message = 'Quietly waiting.';
   }
 
   const retainSpeech = live && Boolean(speech?.text) && inactiveFor < 30000;
   if (retainSpeech) message = speech.text;
 
-  if (mood === 'awake' && personality.returnGazeAt && now >= personality.returnGazeAt) {
-    personality.gazeX = 0;
-    personality.gazeY = 0;
+  const idleMood = mood === 'awake' || mood === 'wondering' || mood === 'bored';
+  if (idleMood && personality.returnGazeAt && now >= personality.returnGazeAt) {
+    personality.gazeTargetX = 0;
+    personality.gazeTargetY = 0;
     personality.returnGazeAt = 0;
-    personality.nextGazeAt = now + randomBetween(6500, 11000);
-  } else if (mood === 'awake' && !personality.returnGazeAt && now >= personality.nextGazeAt) {
+    personality.nextGazeAt = now + randomBetween(mood === 'wondering' ? 1800 : 4200, mood === 'wondering' ? 3600 : 8000);
+  } else if (idleMood && !personality.returnGazeAt && now >= personality.nextGazeAt) {
     const positions = [
       [-44,-12], [44,8], [-34,14], [34,-10], [0,-16],
     ];
-    [personality.gazeX, personality.gazeY] = positions[personality.gazeIndex % positions.length];
+    [personality.gazeTargetX, personality.gazeTargetY] = positions[personality.gazeIndex % positions.length];
     personality.gazeIndex += 1;
-    personality.returnGazeAt = now + randomBetween(650, 900);
+    personality.returnGazeAt = now + randomBetween(mood === 'wondering' ? 1100 : 650, mood === 'wondering' ? 1800 : 950);
   }
-  let lookX = moving ? clamp(angular * 2.7, -52, 52) : mood === 'awake' ? personality.gazeX : 0;
-  let lookY = mood === 'awake' ? personality.gazeY : 0;
+  let lookX = moving ? clamp(angular * 2.7, -52, 52) : idleMood ? personality.gazeTargetX : 0;
+  let lookY = idleMood ? personality.gazeTargetY : 0;
   if (moving && Number(motion?.linear_x) > 0.01) lookY = -10;
   if (armMoving && pose?.available && !moving) {
     lookX = clamp(Number(pose.position_m?.[1]) * 75, -8, 8);
     lookY = clamp((0.27 - Number(pose.position_m?.[2])) * 45, -6, 6);
   }
+  personality.gazeTargetX = lookX;
+  personality.gazeTargetY = lookY;
   face.dataset.mood = mood;
   face.dataset.gaze = lookX < -12 ? 'left' : lookX > 12 ? 'right' : 'center';
   updateExpression(face, mood, now, angular);
   face.classList.toggle('show-caption', speaking || retainSpeech);
-  face.style.setProperty('--look-x', `${lookX.toFixed(1)}px`);
-  face.style.setProperty('--look-y', `${lookY.toFixed(1)}px`);
   face.style.setProperty('--face-tilt', '0deg');
   $('face-state-text').textContent = state;
   $('speech-text').textContent = message;
@@ -351,32 +389,38 @@ function setEyesSleeping(sleeping, now = Date.now()) {
   }
 }
 
-function pokeEye(side, event) {
-  event.preventDefault();
-  event.stopPropagation();
-  if (personality.eyesSleeping) {
-    setEyesSleeping(false);
-    return;
-  }
-  wakePersonality();
+function beginEyePress(eye, event) {
+  event?.preventDefault?.();
+  event?.stopPropagation?.();
   const now = Date.now();
-  const face = $('robot-face');
-  personality.eyePokes = personality.eyePokes.filter((timestamp) => now - timestamp < 10000);
-  personality.eyePokes.push(now);
+  if (event?.type === 'pointerdown') personality.ignoreEyeClickUntil = now + 800;
+  if (personality.eyesSleeping) setEyesSleeping(false, now);
+  wakePersonality();
+  eye.dataset.pressedAt = String(now);
+  eye.classList.add('is-pressed');
+  if (event?.pointerId != null) eye.setPointerCapture?.(event.pointerId);
+}
 
-  if (personality.annoyedUntil > now || personality.eyePokes.length >= 4) {
-    personality.annoyedUntil = now + 2800;
-    personality.manualExpressionUntil = personality.annoyedUntil;
-    personality.eyePokes = [];
-    showExpression(face, 'annoyed', 2800, now);
+function endEyePress(eye, event) {
+  event?.preventDefault?.();
+  event?.stopPropagation?.();
+  if (event?.type?.startsWith('pointer')) personality.ignoreEyeClickUntil = Date.now() + 800;
+  const pressedAt = Number(eye.dataset.pressedAt) || Date.now();
+  // Even a very quick tap remains a clearly visible dash for a moment.
+  const delay = Math.max(0, 240 - (Date.now() - pressedAt));
+  setTimeout(() => {
+    eye.classList.remove('is-pressed');
+    delete eye.dataset.pressedAt;
+  }, delay);
+}
+
+function clickEye(eye, event) {
+  if (Date.now() < personality.ignoreEyeClickUntil) {
+    event?.preventDefault?.();
     return;
   }
-
-  personality.manualExpressionUntil = now + 680;
-  // Reset first so tapping the same eye repeatedly restarts its CSS animation.
-  face.dataset.expression = 'neutral';
-  void face.offsetWidth;
-  showExpression(face, `blink-${side}`, 680, now);
+  beginEyePress(eye, event);
+  endEyePress(eye, event);
 }
 
 function updateTelemetry(telemetry) {
@@ -548,9 +592,17 @@ function initializeDashboard() {
     });
   });
   document.addEventListener('pointerdown', wakePersonality, {passive:true});
-  document.querySelector('.eyes').addEventListener('pointerdown', (event) => {
-    const bounds = event.currentTarget.getBoundingClientRect();
-    pokeEye(event.clientX < bounds.left + bounds.width / 2 ? 'left' : 'right', event);
+  document.querySelectorAll('.eye-slot').forEach((eye) => {
+    eye.addEventListener('pointerdown', (event) => beginEyePress(eye, event));
+    eye.addEventListener('pointerup', (event) => endEyePress(eye, event));
+    eye.addEventListener('pointercancel', (event) => endEyePress(eye, event));
+    eye.addEventListener('click', (event) => clickEye(eye, event));
+    eye.addEventListener('keydown', (event) => {
+      if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) beginEyePress(eye, event);
+    });
+    eye.addEventListener('keyup', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') endEyePress(eye, event);
+    });
   });
   const statusButton = document.querySelector('.nav-button[data-view="status"]');
   if (statusButton) {
@@ -591,10 +643,11 @@ function initializeDashboard() {
 
   updateClock();
   refresh();
+  requestAnimationFrame(animateEyes);
   setInterval(updateClock, 1000);
   setInterval(() => { displayedUptime += 1; $('uptime').textContent = formatUptime(displayedUptime); }, 1000);
   setInterval(refresh, 5000);
-  setInterval(refreshTelemetry, 750);
+  setInterval(refreshTelemetry, 200);
 }
 
 if (typeof document !== 'undefined') initializeDashboard();

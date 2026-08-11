@@ -20,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 STARTED = time.monotonic()
-DASHBOARD_VERSION = "dashboard-1.4.32"
+DASHBOARD_VERSION = "dashboard-1.4.34"
 
 
 def read_text(path: str, default: str = "") -> str:
@@ -351,6 +351,7 @@ def robot_telemetry() -> dict[str, object]:
         "joints": {"available": False, "values": []},
         "end_effector": {"available": False, "frame": "arm5"},
         "motion": {"available": False, "linear_mps": 0.0, "angular_dps": 0.0},
+        "command": {"available": False, "sequence": 0, "received": 0, "active": False},
         "battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
         "speech": {"available": False, "text": "", "speaking": False, "started": 0},
     }

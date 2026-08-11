@@ -99,6 +99,20 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("Wake eyes", self.app)
         self.assertIn("Put eyes to sleep", self.app)
 
+    def test_eyes_animate_smoothly_and_react_to_commands(self):
+        self.assertIn('create_subscription(Twist, "/cmd_vel"', (ROOT / "telemetry.py").read_text(encoding="utf-8"))
+        self.assertIn("requestAnimationFrame(animateEyes)", self.app)
+        self.assertIn("gazeTargetX", self.app)
+        self.assertIn("setInterval(refreshTelemetry, 200)", self.app)
+        self.assertIn("COMMAND RECEIVED", self.app)
+        self.assertIn("WONDERING", self.app)
+        self.assertIn("document.querySelectorAll('.eye-slot')", self.app)
+        self.assertIn('aria-label="Blink left eye"', self.html)
+        self.assertIn("beginEyePress", self.app)
+        self.assertIn("endEyePress", self.app)
+        self.assertIn("eye-slot.is-pressed .eye", self.css)
+        self.assertNotIn("personality.eyePokes", self.app)
+
     def test_crt_treatment_is_overview_only(self):
         crt_selectors = [
             selector.strip()
@@ -126,8 +140,8 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("crt-hit-area crt-power-hit", self.html)
         self.assertRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.crt-control-sprites\s*\{[^}]*pointer-events:none")
         self.assertRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.crt-hit-area\s*\{[^}]*background:transparent")
-        self.assertIn('rel="preload" as="image" href="assets/crt-button-status-pressed.png?v=dashboard-1.4.32"', self.html)
-        self.assertIn('rel="preload" as="image" href="assets/crt-battery-knob.png?v=dashboard-1.4.32"', self.html)
+        self.assertIn('rel="preload" as="image" href="assets/crt-button-status-pressed.png?v=dashboard-1.4.34"', self.html)
+        self.assertIn('rel="preload" as="image" href="assets/crt-battery-knob.png?v=dashboard-1.4.34"', self.html)
         self.assertIn("--crt-power-x:9.21875vw", self.css)
         self.assertIn("--crt-status-w:15.2083333vw", self.css)
         self.assertIn("contain:layout paint size style", self.css)
@@ -164,9 +178,9 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("assets/crt-button-power-pressed.png", sprite_sources)
         self.assertIn("assets/crt-battery-knob.png", sprite_sources)
         self.assertNotIn("assets/battery-knob/battery-000.png", sprite_sources)
-        self.assertIn("assets/crt-button-eyes-unpressed.png?v=dashboard-1.4.32", self.html)
-        self.assertIn("assets/crt-battery-knob.png?v=dashboard-1.4.32", self.html)
-        self.assertIn("assets/crt-reference-overlay.png?v=dashboard-1.4.32", self.css)
+        self.assertIn("assets/crt-button-eyes-unpressed.png?v=dashboard-1.4.34", self.html)
+        self.assertIn("assets/crt-battery-knob.png?v=dashboard-1.4.34", self.html)
+        self.assertIn("assets/crt-reference-overlay.png?v=dashboard-1.4.34", self.css)
         self.assertIn('data-expression="wide"', self.css)
         self.assertIn('data-expression="curious-left"', self.css)
         self.assertIn("--crt-screen-left:4.2708333vw", self.css)
@@ -266,7 +280,7 @@ class FrontendContractTests(unittest.TestCase):
             self.assertGreater(changed, 0, pressed_name)
 
     def test_battery_display_keeps_last_known_value(self):
-        self.assertIn("const ASSET_VERSION = 'dashboard-1.4.32'", self.app)
+        self.assertIn("const ASSET_VERSION = 'dashboard-1.4.34'", self.app)
         self.assertIn("let lastBatteryPercent = null", self.app)
         self.assertIn("let lastBatteryVoltage = null", self.app)
         self.assertIn("Showing last battery estimate", self.app)
@@ -285,7 +299,7 @@ class FrontendContractTests(unittest.TestCase):
         return width, height, color_type
 
     def test_cache_version_is_consistent(self):
-        version = "dashboard-1.4.32"
+        version = "dashboard-1.4.34"
         files = ["index.html", "server.py", "kiosk.py", "launch-dashboard.sh"]
         for name in files:
             self.assertIn(version, (ROOT / name).read_text(encoding="utf-8"), name)

@@ -56,7 +56,7 @@
   inset:0;
   z-index:10001;
   pointer-events:none;
-  background:url("assets/crt-reference-overlay.png?v=dashboard-1.4.32") center/100% 100% no-repeat;
+  background:url("assets/crt-reference-overlay.png?v=dashboard-1.4.34") center/100% 100% no-repeat;
 }
 
 .dashboard[data-view="overview"] .topbar,
@@ -333,7 +333,7 @@
   border-radius:clamp(46px,3.5vw,72px) / clamp(44px,6.2vh,68px);
   pointer-events:none;
   background:
-    url("assets/crt-screen-texture.png?v=dashboard-1.4.32") center/100% 100% no-repeat,
+    url("assets/crt-screen-texture.png?v=dashboard-1.4.34") center/100% 100% no-repeat,
     radial-gradient(ellipse at 50% 47%,rgba(144,215,255,.08) 0 18%,transparent 44%),
     linear-gradient(112deg,rgba(224,245,255,.16) 0%,rgba(148,210,244,.045) 8%,transparent 22% 73%,rgba(73,148,194,.05) 88%,rgba(5,12,19,.3) 100%),
     radial-gradient(ellipse at 50% -22%,rgba(202,231,246,.18),transparent 43%),
@@ -448,7 +448,9 @@
   display:grid;
   place-items:center;
   transform:translate(var(--look-x),var(--look-y));
-  transition:transform .52s cubic-bezier(.2,.78,.2,1);
+  transition:none;
+  cursor:pointer;
+  touch-action:none;
   will-change:transform;
   isolation:isolate;
 }
@@ -468,6 +470,22 @@
   pointer-events:none;
 }
 
+/* A physical press wins over every mood animation and stays closed until the
+   finger is released. Keeping this on the slot allows two-finger pinches. */
+.dashboard[data-view="overview"] .eye-slot.is-pressed .eye {
+  -webkit-mask:none!important;
+  mask:none!important;
+  clip-path:none!important;
+  border-radius:999px!important;
+  transform:scale(.92,.035)!important;
+  animation:none!important;
+}
+.dashboard[data-view="overview"] .eye-slot.is-pressed::before {
+  opacity:.38;
+  transform:scale(.82,.18);
+  background:rgba(44,174,244,.52);
+}
+
 .dashboard[data-view="overview"] .robot-face[data-expression] .eye {
   position:relative;
   left:0;
@@ -479,8 +497,8 @@
   overflow:hidden;
   border:1px solid rgba(177,231,255,.34);
   border-radius:0;
-  -webkit-mask:url("assets/crt-eye-mask.png?v=dashboard-1.4.32") center/100% 100% no-repeat;
-  mask:url("assets/crt-eye-mask.png?v=dashboard-1.4.32") center/100% 100% no-repeat;
+  -webkit-mask:url("assets/crt-eye-mask.png?v=dashboard-1.4.34") center/100% 100% no-repeat;
+  mask:url("assets/crt-eye-mask.png?v=dashboard-1.4.34") center/100% 100% no-repeat;
   clip-path:none;
   opacity:1;
   transform:none;
@@ -682,7 +700,7 @@
 .dashboard[data-view="overview"] .robot-face[data-expression="blink"] .eye,
 .dashboard[data-view="overview"] .robot-face[data-expression="blink-left"] .eye-left,
 .dashboard[data-view="overview"] .robot-face[data-expression="blink-right"] .eye-right {
-  animation:kr-eye-blink .62s cubic-bezier(.35,0,.2,1) 1;
+  animation:kr-eye-blink .4s cubic-bezier(.35,0,.2,1) 1;
 }
 .dashboard[data-view="overview"] .robot-face[data-expression="double-blink"] .eye {
   animation:kr-eye-double-blink .72s cubic-bezier(.35,0,.2,1) 1;

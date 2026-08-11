@@ -36,7 +36,7 @@ fi
 # Restart the local server whenever its loaded code predates this UI build.
 if curl --silent --fail "${DASHBOARD_URL}/api/status" >/dev/null 2>&1; then
   loaded_version=$(curl --silent --fail "${DASHBOARD_URL}/api/version" 2>/dev/null || true)
-  if [ "${loaded_version}" != "dashboard-1.4.32" ]; then
+  if [ "${loaded_version}" != "dashboard-1.4.34" ]; then
     pkill -f "[p]ython3 ${DASHBOARD_DIR}/server.py" >/dev/null 2>&1 || true
     sleep 1
   fi

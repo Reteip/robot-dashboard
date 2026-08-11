@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 import rclpy
-from geometry_msgs.msg import TransformStamped
+from geometry_msgs.msg import TransformStamped, Twist
 from nav_msgs.msg import Odometry
 from rclpy.duration import Duration
 from rclpy.node import Node
@@ -56,11 +56,15 @@ class TelemetryNode(Node):
     def __init__(self) -> None:
         super().__init__("m3_dashboard_telemetry")
         self.data: dict[str, object] = {
-            "collector_version": 3,
+            "collector_version": 4,
             "updated": 0,
             "joints": {"available": False, "values": []},
             "end_effector": {"available": False, "frame": "arm5"},
             "motion": {"available": False, "linear_mps": 0.0, "angular_dps": 0.0},
+            "command": {
+                "available": False, "sequence": 0, "received": 0,
+                "active": False, "linear_x": 0.0, "linear_y": 0.0, "angular_z": 0.0,
+            },
             "battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
             "speech": {"available": True, "text": "", "speaking": False, "started": 0},
         }
@@ -68,10 +72,13 @@ class TelemetryNode(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.create_subscription(JointState, "/arm_status/arm_joint", self.on_joints, 10)
         self.create_subscription(Odometry, "/odom_raw", self.on_odometry, 10)
+        self.create_subscription(Twist, "/cmd_vel", self.on_command, 10)
         self.create_subscription(Float32, "/battery", self.on_battery, 10)
         self.create_subscription(String, "/tts", self.on_speech, 10)
         self.create_timer(0.25, self.update_transform)
-        self.create_timer(0.5, self.write_cache)
+        # A short cache interval lets the display react promptly without coupling
+        # its animation frame rate to ROS callback timing.
+        self.create_timer(0.1, self.write_cache)
 
     def touch(self) -> None:
         self.data["updated"] = time.time()
@@ -92,6 +99,24 @@ class TelemetryNode(Node):
             "linear_x": round(twist.linear.x, 3),
             "linear_y": round(twist.linear.y, 3),
             "angular_dps": round(math.degrees(twist.angular.z), 1),
+        }
+        self.touch()
+
+    def on_command(self, message: Twist) -> None:
+        now = time.time()
+        previous = self.data.get("command", {})
+        sequence = int(previous.get("sequence", 0)) + 1 if isinstance(previous, dict) else 1
+        linear_x = float(message.linear.x)
+        linear_y = float(message.linear.y)
+        angular_z = float(message.angular.z)
+        self.data["command"] = {
+            "available": True,
+            "sequence": sequence,
+            "received": now,
+            "active": any(abs(value) > 0.001 for value in (linear_x, linear_y, angular_z)),
+            "linear_x": round(linear_x, 3),
+            "linear_y": round(linear_y, 3),
+            "angular_z": round(angular_z, 3),
         }
         self.touch()
 
