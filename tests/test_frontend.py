@@ -4,6 +4,8 @@ import unittest
 from html.parser import HTMLParser
 from pathlib import Path
 
+from PIL import Image
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,6 +47,9 @@ class FrontendContractTests(unittest.TestCase):
     def test_two_touch_views_and_two_eye_targets(self):
         self.assertEqual(self.parser.nav_views, ["overview", "status"])
         self.assertEqual(self.parser.eye_sides, ["left", "right"])
+        self.assertIn("power-button", self.parser.ids)
+        self.assertIn("[o_o]", self.html)
+        self.assertIn("[|=|]", self.html)
 
     def test_eye_pair_has_single_centering_authority(self):
         legacy = (ROOT / "styles.css").read_text(encoding="utf-8")
@@ -80,6 +85,16 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("kr-voltage-sweep", self.css)
         self.assertIn("kr-eye-blink", self.css)
         self.assertIn("kr-phosphor-breathe", self.css)
+        self.assertIn("mask:none", self.css)
+        self.assertIn("avoiding hard glow cutoffs", self.css)
+
+    def test_power_button_controls_eye_sleep(self):
+        self.assertIn("setEyesSleeping", self.app)
+        self.assertIn("dataset.eyesPower", self.app)
+        self.assertIn("eyesSleeping", self.app)
+        self.assertIn('data-eyes-power="sleep"', self.css)
+        self.assertIn("Wake eyes", self.app)
+        self.assertIn("Put eyes to sleep", self.app)
 
     def test_crt_treatment_is_overview_only(self):
         crt_selectors = [
@@ -94,6 +109,10 @@ class FrontendContractTests(unittest.TestCase):
             self.assertIn('data-view="overview"', selector)
         self.assertNotIn('data-view="status"] .crt', self.css)
         self.assertRegex(self.css, r"\.crt-display-effects,\s*\n\.crt-glass-bulge\s*\{[^}]*display:none")
+        self.assertRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.touch-nav\s*\{[^}]*z-index:10000")
+        self.assertRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.touch-nav\s*\{[^}]*background:transparent")
+        self.assertNotRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.nav-button\[data-view=\"status\"\]:active\s*\{[^}]*transform")
+        self.assertNotRegex(self.css, r"\.dashboard\[data-view=\"overview\"\] \.crt-power:active\s*\{[^}]*transform")
 
     def test_crt_reference_overlay_asset_exists(self):
         overlay = ROOT / "assets" / "crt-reference-overlay.png"
@@ -107,14 +126,81 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("assets/crt-reference-overlay.png", self.css)
         self.assertIn("assets/crt-screen-texture.png", self.css)
         self.assertIn("assets/crt-eye-mask.png", self.css)
+        self.assertIn("assets/crt-button-eyes-unpressed.png", self.css)
+        self.assertIn("assets/crt-button-eyes-pressed.png", self.css)
+        self.assertIn("assets/crt-button-status-unpressed.png", self.css)
+        self.assertIn("assets/crt-button-status-pressed.png", self.css)
+        self.assertIn("assets/crt-button-power-awake.png", self.css)
+        self.assertIn("assets/crt-button-power-sleep.png", self.css)
+        self.assertIn("assets/crt-button-power-pressed.png", self.css)
+        self.assertIn("assets/battery-knob/battery-000.png", self.css)
+        self.assertIn("assets/crt-button-eyes-unpressed.png?v=dashboard-1.4.27", self.css)
+        self.assertIn("assets/battery-knob/battery-000.png?v=dashboard-1.4.27", self.css)
+        self.assertIn("assets/crt-reference-overlay.png?v=dashboard-1.4.27", self.css)
         self.assertIn('data-expression="wide"', self.css)
         self.assertIn('data-expression="curious-left"', self.css)
-        self.assertIn("--crt-screen-left:5.144vw", self.css)
-        self.assertIn("--crt-screen-bottom:20.51vh", self.css)
-        self.assertEqual(self._png_info(overlay), (1672, 941, 6))
-        self.assertEqual(self._png_info(texture), (1500, 670, 6))
+        self.assertIn("--crt-screen-left:5.156vw", self.css)
+        self.assertIn("--crt-screen-bottom:20.556vh", self.css)
+        button_assets = [
+            ROOT / "assets" / "crt-button-eyes-unpressed.png",
+            ROOT / "assets" / "crt-button-eyes-pressed.png",
+            ROOT / "assets" / "crt-button-status-unpressed.png",
+            ROOT / "assets" / "crt-button-status-pressed.png",
+            ROOT / "assets" / "crt-button-power-awake.png",
+            ROOT / "assets" / "crt-button-power-sleep.png",
+            ROOT / "assets" / "crt-button-power-pressed.png",
+            ROOT / "assets" / "battery-knob" / "battery-000.png",
+            ROOT / "assets" / "battery-knob" / "battery-050.png",
+            ROOT / "assets" / "battery-knob" / "battery-100.png",
+        ]
+        for asset in button_assets:
+            self.assertTrue(asset.exists(), asset)
+        asset_builder = (ROOT / "tools" / "build_crt_assets.py").read_text(encoding="utf-8")
+        self.assertIn("POWER_BUTTON_BOX", asset_builder)
+        self.assertIn("BATTERY_KNOB_BOX", asset_builder)
+        self.assertIn("draw_baked_button_label", asset_builder)
+        self.assertIn("erase_source_label", asset_builder)
+        self.assertEqual(self._png_info(overlay), (1920, 1080, 6))
+        self.assertEqual(self._png_info(texture), (1722, 768, 6))
         self.assertEqual(self._png_info(mask), (128, 104, 0))
-        self.assertEqual(self._png_info(preview), (1672, 941, 6))
+        self.assertEqual(self._png_info(preview), (1920, 1080, 6))
+        self.assertEqual(self._png_info(ROOT / "assets" / "crt-button-eyes-unpressed.png"), (244, 85, 6))
+        self.assertEqual(self._png_info(ROOT / "assets" / "crt-button-status-unpressed.png"), (271, 85, 6))
+        self.assertEqual(self._png_info(ROOT / "assets" / "crt-button-power-awake.png"), (122, 115, 6))
+        self.assertEqual(self._png_info(ROOT / "assets" / "battery-knob" / "battery-100.png"), (118, 118, 6))
+
+    def test_battery_knob_has_all_level_frames(self):
+        knob_dir = ROOT / "assets" / "battery-knob"
+        frames = sorted(knob_dir.glob("battery-*.png"))
+        self.assertEqual([path.name for path in frames], [f"battery-{percent:03d}.png" for percent in range(101)])
+        for frame in frames:
+            self.assertEqual(self._png_info(frame), (118, 118, 6), frame)
+        empty = Image.open(knob_dir / "battery-000.png").convert("RGBA").tobytes()
+        full = Image.open(knob_dir / "battery-100.png").convert("RGBA").tobytes()
+        self.assertNotEqual(empty, full)
+
+    def test_crt_overlay_has_real_control_cutouts(self):
+        overlay = Image.open(ROOT / "assets" / "crt-reference-overlay.png").convert("RGBA")
+        button_boxes = {
+            "power": (170, 915, 292, 1030),
+            "eyes": (386, 940, 630, 1025),
+            "status": (1274, 940, 1545, 1025),
+            "battery": (1632, 912, 1750, 1030),
+        }
+        for name, box in button_boxes.items():
+            alpha = overlay.crop(box).getchannel("A")
+            self.assertEqual(alpha.getextrema(), (0, 255), name)
+
+        screen_alpha = overlay.crop((99, 90, 1821, 858)).getchannel("A")
+        self.assertEqual(screen_alpha.getextrema()[0], 0)
+
+    def test_battery_display_keeps_last_known_value(self):
+        self.assertIn("const ASSET_VERSION = 'dashboard-1.4.27'", self.app)
+        self.assertIn("let lastBatteryPercent = null", self.app)
+        self.assertIn("let lastBatteryVoltage = null", self.app)
+        self.assertIn("Showing last battery estimate", self.app)
+        self.assertIn("battery-${String(pct).padStart(3, '0')}.png?v=${ASSET_VERSION}", self.app)
+        self.assertNotIn("setBatteryKnob(battery?.available ? battery.percent : 0)", self.app)
 
     def _png_info(self, path):
         data = path.read_bytes()
@@ -125,7 +211,7 @@ class FrontendContractTests(unittest.TestCase):
         return width, height, color_type
 
     def test_cache_version_is_consistent(self):
-        version = "dashboard-1.4.17"
+        version = "dashboard-1.4.27"
         files = ["index.html", "server.py", "kiosk.py", "launch-dashboard.sh"]
         for name in files:
             self.assertIn(version, (ROOT / name).read_text(encoding="utf-8"), name)

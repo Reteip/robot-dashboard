@@ -190,8 +190,21 @@ def main() -> int:
         status["visibleCards"] >= 10,
         status["crtLayerHidden"],
         all(item["insideViewport"] and item["nonzero"] for item in overview["expressions"].values()),
-        all("crt-eye-mask.png" in item["maskImage"] for item in overview["expressions"].values()),
     ]
+    pinched_expressions = {
+        "flat", "closed", "blink", "double-blink", "blink-left", "blink-right",
+        "wink-left", "wink-right",
+    }
+    checks.extend(
+        "crt-eye-mask.png" in item["maskImage"]
+        for expression, item in overview["expressions"].items()
+        if expression not in pinched_expressions
+    )
+    checks.extend(
+        item["maskImage"] in ("none", "")
+        for expression, item in overview["expressions"].items()
+        if expression in pinched_expressions
+    )
     expected_animations = {
         "excited": "kr-eye-excited",
         "annoyed": "kr-annoyed-light",

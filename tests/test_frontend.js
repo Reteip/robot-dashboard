@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const {clamp, formatUptime, parseRobotPose, randomBetween, showExpression} = require('../app.js');
+const {clamp, formatUptime, parseRobotPose, randomBetween, setBatteryKnob, showExpression} = require('../app.js');
 
 assert.equal(clamp(120, 0, 100), 100);
 assert.equal(clamp(-2, 0, 100), 0);
@@ -20,5 +20,13 @@ for (let index = 0; index < 100; index += 1) {
 const face = {dataset: {}};
 showExpression(face, 'happy', 500, 1000);
 assert.equal(face.dataset.expression, 'happy');
+
+const knob = {style: {}};
+global.document = {getElementById: (id) => id === 'battery-knob' ? knob : null};
+assert.equal(setBatteryKnob(73.6), 74);
+assert.match(knob.style.backgroundImage, /battery-074\.png\?v=dashboard-1\.4\.27/);
+assert.equal(setBatteryKnob(null), 74);
+assert.match(knob.style.backgroundImage, /battery-074\.png\?v=dashboard-1\.4\.27/);
+delete global.document;
 
 console.log('frontend behavior tests: ok');

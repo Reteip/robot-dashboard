@@ -36,6 +36,8 @@ RUN_VISUAL_TESTS=1 ./run-tests.sh
 
 It renders at 1920×1080 and verifies the eye pair's pixel center, equal sizing, viewport bounds, status-card bounds, and no-scroll behavior.
 
+For CRT overlay, asset regeneration, screenshot/visual-probe expectations, and the manual Eyes-view checklist, see [docs/visual-testing.md](docs/visual-testing.md).
+
 ## Architecture
 
 - `index.html` — dashboard structure

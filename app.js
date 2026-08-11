@@ -1,4 +1,5 @@
 const $ = (id) => document.getElementById(id);
+const ASSET_VERSION = 'dashboard-1.4.27';
 
 function pad(value) { return String(value).padStart(2, '0'); }
 function formatUptime(total) {
@@ -12,6 +13,24 @@ function formatUptime(total) {
 function setRing(id, value) {
   const pct = Math.max(0, Math.min(100, Number(value) || 0));
   $(id).style.background = `radial-gradient(circle,#f7fcff 58%,transparent 60%),conic-gradient(var(--mint) ${pct}%,#d7edf9 ${pct}%)`;
+}
+let lastBatteryPercent = null;
+let lastBatteryVoltage = null;
+
+function coercePercent(value) {
+  if (value == null || value === '') return null;
+  const number = Number(value);
+  if (!Number.isFinite(number)) return null;
+  return Math.max(0, Math.min(100, Math.round(number)));
+}
+
+function setBatteryKnob(value) {
+  const pct = coercePercent(value);
+  const knob = $('battery-knob');
+  if (pct == null || !knob) return lastBatteryPercent;
+  lastBatteryPercent = pct;
+  knob.style.backgroundImage = `url("assets/battery-knob/battery-${String(pct).padStart(3, '0')}.png?v=${ASSET_VERSION}")`;
+  return pct;
 }
 function updateClock() {
   const now = new Date();
@@ -39,6 +58,7 @@ const personality = {
   nextBlinkAt: Date.now() + 3200,
   nextIdleExpressionAt: Date.now() + 8500,
   manualExpressionUntil: 0,
+  eyesSleeping: false,
   eyePokes: [],
   annoyedUntil: 0,
   gazeX: 0,
@@ -68,6 +88,12 @@ function showExpression(face, expression, duration = 0, now = Date.now()) {
 
 function updateExpression(face, mood, now, angular = 0) {
   const previousMood = personality.lastMood;
+  if (personality.eyesSleeping) {
+    face.dataset.mood = 'sleeping';
+    showExpression(face, 'closed');
+    personality.lastMood = 'sleeping';
+    return;
+  }
   if (personality.manualExpressionUntil > now) {
     personality.lastMood = mood;
     return;
@@ -221,19 +247,49 @@ function updatePersonality(telemetry) {
   $('speech-text').textContent = message;
   $('speech-card').classList.toggle('long-speech', message.length > 120);
   $('speech-card').classList.toggle('very-long-speech', message.length > 240);
-  $('overview-battery').textContent = battery?.available ? `${battery.percent}%` : '—%';
+  if (battery?.available) setBatteryKnob(battery.percent);
+  $('overview-battery').textContent = lastBatteryPercent == null ? '—%' : `${lastBatteryPercent}%`;
   $('overview-speed').textContent = motion?.available ? `${linear.toFixed(2)} m/s` : '— m/s';
   $('overview-arm').textContent = telemetry?.joints?.available ? (armMoving ? 'MOVING' : 'READY') : 'WAITING';
 }
 
 function wakePersonality() {
   personality.lastActivityAt = Date.now();
+  if (personality.eyesSleeping) return;
   if (personality.lastTelemetry) updatePersonality(personality.lastTelemetry);
+}
+
+function setEyesSleeping(sleeping, now = Date.now()) {
+  const dashboard = document.querySelector('.dashboard');
+  const powerButton = $('power-button');
+  const face = $('robot-face');
+  personality.eyesSleeping = Boolean(sleeping);
+  dashboard.dataset.eyesPower = personality.eyesSleeping ? 'sleep' : 'awake';
+  powerButton.setAttribute('aria-pressed', String(personality.eyesSleeping));
+  powerButton.setAttribute('aria-label', personality.eyesSleeping ? 'Wake eyes' : 'Put eyes to sleep');
+  if (personality.eyesSleeping) {
+    personality.manualExpressionUntil = Number.POSITIVE_INFINITY;
+    face.dataset.mood = 'sleeping';
+    showExpression(face, 'closed', 0, now);
+    personality.lastMood = 'sleeping';
+  } else {
+    personality.manualExpressionUntil = 0;
+    personality.nextBlinkAt = now + randomBetween(3200, 5200);
+    personality.nextIdleExpressionAt = now + randomBetween(8000, 13000);
+    face.dataset.mood = 'awake';
+    showExpression(face, 'happy', 900, now);
+    personality.lastMood = 'awake';
+    if (personality.lastTelemetry) updatePersonality(personality.lastTelemetry);
+  }
 }
 
 function pokeEye(side, event) {
   event.preventDefault();
   event.stopPropagation();
+  if (personality.eyesSleeping) {
+    setEyesSleeping(false);
+    return;
+  }
   wakePersonality();
   const now = Date.now();
   const face = $('robot-face');
@@ -284,10 +340,16 @@ function updateTelemetry(telemetry) {
 
   const battery = telemetry?.battery;
   const batteryLive = live && battery?.available;
-  $('battery-percent').textContent = batteryLive ? battery.percent : '—';
-  $('battery-voltage').textContent = batteryLive ? `${Number(battery.voltage).toFixed(2)} V` : '— V';
-  $('battery-meter').style.width = `${batteryLive ? battery.percent : 0}%`;
-  $('battery-caption').textContent = batteryLive ? 'Estimated from live pack voltage' : 'Waiting for /battery';
+  if (batteryLive) {
+    lastBatteryPercent = setBatteryKnob(battery.percent);
+    lastBatteryVoltage = Number.isFinite(Number(battery.voltage)) ? Number(battery.voltage) : lastBatteryVoltage;
+  }
+  const displayBatteryPercent = lastBatteryPercent;
+  const displayBatteryVoltage = lastBatteryVoltage;
+  $('battery-percent').textContent = displayBatteryPercent == null ? '—' : displayBatteryPercent;
+  $('battery-voltage').textContent = Number.isFinite(displayBatteryVoltage) ? `${displayBatteryVoltage.toFixed(2)} V` : '— V';
+  $('battery-meter').style.width = `${displayBatteryPercent == null ? 0 : displayBatteryPercent}%`;
+  $('battery-caption').textContent = batteryLive ? 'Estimated from live pack voltage' : displayBatteryPercent == null ? 'Waiting for /battery' : 'Showing last battery estimate';
   updatePersonality(telemetry);
 }
 
@@ -397,11 +459,13 @@ async function refresh() {
 }
 
 function initializeDashboard() {
-  document.querySelector('.dashboard').dataset.view = 'overview';
+  const dashboard = document.querySelector('.dashboard');
+  dashboard.dataset.view = 'overview';
+  dashboard.dataset.eyesPower = 'awake';
   document.querySelectorAll('.nav-button').forEach((button) => {
     button.addEventListener('click', () => {
       wakePersonality();
-      document.querySelector('.dashboard').dataset.view = button.dataset.view;
+      dashboard.dataset.view = button.dataset.view;
       document.querySelectorAll('.nav-button').forEach((item) => {
         const active = item === button;
         item.classList.toggle('active', active);
@@ -413,6 +477,12 @@ function initializeDashboard() {
   document.querySelector('.eyes').addEventListener('pointerdown', (event) => {
     const bounds = event.currentTarget.getBoundingClientRect();
     pokeEye(event.clientX < bounds.left + bounds.width / 2 ? 'left' : 'right', event);
+  });
+  $('power-button').addEventListener('pointerdown', (event) => event.stopPropagation());
+  $('power-button').addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setEyesSleeping(!personality.eyesSleeping);
   });
   $('refresh-button').addEventListener('click', refresh);
   $('exit-button').addEventListener('click', () => $('exit-dialog').showModal());
@@ -450,5 +520,7 @@ if (typeof module !== 'undefined' && module.exports) {
     },
     randomBetween,
     showExpression,
+    setEyesSleeping,
+    setBatteryKnob,
   };
 }
