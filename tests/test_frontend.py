@@ -323,7 +323,7 @@ class FrontendContractTests(unittest.TestCase):
             self.assertGreater(changed, 0, pressed_name)
 
     def test_battery_display_keeps_last_known_value(self):
-        self.assertIn("const ASSET_VERSION = 'dashboard-1.4.52'", self.app)
+        self.assertIn("const ASSET_VERSION = 'dashboard-1.4.54'", self.app)
         self.assertIn("let lastBatteryPercent = null", self.app)
         self.assertIn("let lastBatteryVoltage = null", self.app)
         self.assertIn("Showing last battery estimate", self.app)
@@ -342,7 +342,7 @@ class FrontendContractTests(unittest.TestCase):
         return width, height, color_type
 
     def test_cache_version_is_consistent(self):
-        version = "dashboard-1.4.53"
+        version = "dashboard-1.4.54"
         files = ["index.html", "server.py", "kiosk.py", "launch-dashboard.sh"]
         for name in files:
             self.assertIn(version, (ROOT / name).read_text(encoding="utf-8"), name)

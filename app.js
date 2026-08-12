@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const ASSET_VERSION = 'dashboard-1.4.52';
+const ASSET_VERSION = 'dashboard-1.4.54';
 const CRT_SPRITES = Object.freeze({
   powerAwake: 'assets/crt-button-power-awake.png',
   powerSleep: 'assets/crt-button-power-sleep.png',
@@ -130,6 +130,17 @@ const personality = {
 let pendingTelemetry = null;
 let telemetryRenderQueued = false;
 let renderedTelemetrySignature = '';
+let crtScanTimer = 0;
+
+function triggerCrtScan() {
+  const dashboard = document.querySelector('.dashboard');
+  if (!dashboard || dashboard.dataset.view !== 'overview') return;
+  dashboard.classList.remove('crt-scan');
+  void dashboard.offsetWidth;
+  dashboard.classList.add('crt-scan');
+  window.clearTimeout(crtScanTimer);
+  crtScanTimer = window.setTimeout(() => dashboard.classList.remove('crt-scan'), 1350);
+}
 
 function telemetrySignature(telemetry) {
   if (!telemetry?.available) return 'offline';
@@ -165,6 +176,7 @@ function queueTelemetryRender(telemetry) {
     const latest = pendingTelemetry;
     pendingTelemetry = null;
     updateTelemetry(latest);
+    triggerCrtScan();
   };
   if (typeof requestIdleCallback === 'function') {
     requestIdleCallback(render, {timeout: 180});

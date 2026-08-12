@@ -311,6 +311,10 @@
   display:none;
 }
 
+.dashboard[data-view="overview"] .crt-display-effects::after {
+  display:none;
+}
+
 /* The physical CRT is the dashboard display itself, not the character's face. */
 .dashboard[data-view="overview"] .crt-display-effects {
   position:fixed;
@@ -418,7 +422,7 @@
 }
 
 .dashboard[data-view="overview"] .crt-display-effects::after {
-  display:none;
+  display:block;
 }
 
 .dashboard[data-view="overview"] .eyes {

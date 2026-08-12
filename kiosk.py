@@ -13,7 +13,7 @@ gi.require_version("WebKit2", "4.0")
 from gi.repository import Gdk, Gtk, WebKit2  # noqa: E402
 
 
-DASHBOARD_URL = "http://127.0.0.1:8765/?v=dashboard-1.4.53"
+DASHBOARD_URL = "http://127.0.0.1:8765/?v=dashboard-1.4.54"
 WINDOW_TITLE = "KruitbosRos · Robot Overview"
 
 
