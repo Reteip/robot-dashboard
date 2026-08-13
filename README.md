@@ -149,6 +149,10 @@ CPU or memory crosses the performance threshold, nonessential eye motion and
 the phosphor pulse are reduced. `measure-frontend.sh` is an optional manual
 snapshot command; it is not started by the dashboard or any service.
 
+`qml-kiosk.sh` uses Qt's software scene-graph backend by default. This avoids a
+black GNOME Remote Desktop/VNC image caused by direct Qt GL rendering, while
+still keeping the local 7-inch panel and remote desktop in sync.
+
 To switch from the Services API, send `{"frontend":"qml"}` or `{"frontend":"web"}` to `POST /api/frontend`. The manager stops only the visible kiosk, persists the selection in `~/.local/state/m3pro/services/frontend.json`, and starts the selected frontend. Robot services continue uninterrupted. The GNOME launcher always starts the selected frontend.
 
 WebKit rollback is always available:
