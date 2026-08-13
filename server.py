@@ -10,17 +10,225 @@ import re
 import shutil
 import signal
 import socket
+import sqlite3
 import struct
 import subprocess
 import threading
 import time
+from http.client import HTTPConnection
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
 STARTED = time.monotonic()
-DASHBOARD_VERSION = "dashboard-1.4.54"
+DASHBOARD_VERSION = "dashboard-1.5.7"
+SERVICE_MANAGER_HOST = "127.0.0.1"
+SERVICE_MANAGER_PORT = 8766
+SERVICE_MANAGER_TOKEN = Path.home() / ".local/state/m3pro/services/service-token"
+HISTORY_WINDOW_SECONDS = 30 * 60
+HISTORY_SAMPLE_SECONDS = 5
+RAW_RETENTION_SECONDS = 30 * 24 * 60 * 60
+SUMMARY_RETENTION_SECONDS = 3 * 365 * 24 * 60 * 60
+HISTORY_DATABASE = Path(os.environ.get("M3_DASHBOARD_DB", ROOT / "data" / "telemetry.sqlite3"))
+HISTORY_COLUMNS = (
+    "timestamp", "battery_voltage", "battery_percent", "cpu_percent",
+    "gpu_percent", "memory_percent", "temperature_c", "jetson_power_w",
+)
+
+
+class HistoryBuffer:
+    """Store live history in memory and, when configured, durable SQLite."""
+
+    def __init__(
+        self,
+        window_seconds: int = HISTORY_WINDOW_SECONDS,
+        database: Path | str | None = None,
+        raw_retention_seconds: int = RAW_RETENTION_SECONDS,
+        summary_retention_seconds: int = SUMMARY_RETENTION_SECONDS,
+    ) -> None:
+        self.window_seconds = window_seconds
+        self.database = Path(database) if database else None
+        self.raw_retention_seconds = raw_retention_seconds
+        self.summary_retention_seconds = summary_retention_seconds
+        self.samples: list[dict[str, object]] = []
+        self.lock = threading.Lock()
+        self.initialized = False
+        self.database_available = False
+        self.last_cleanup = 0
+
+    def _connect(self) -> sqlite3.Connection:
+        if self.database is None:
+            raise sqlite3.OperationalError("SQLite history is not configured")
+        connection = sqlite3.connect(self.database, timeout=3)
+        connection.execute("PRAGMA busy_timeout=3000")
+        return connection
+
+    def _initialize(self) -> None:
+        if self.initialized or self.database is None:
+            return
+        self.database.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA synchronous=NORMAL")
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS telemetry_raw (
+                    timestamp INTEGER PRIMARY KEY,
+                    battery_voltage REAL, battery_percent REAL,
+                    cpu_percent REAL, gpu_percent REAL, memory_percent REAL,
+                    temperature_c REAL, jetson_power_w REAL
+                )"""
+            )
+            connection.execute(
+                """CREATE TABLE IF NOT EXISTS telemetry_hourly (
+                    timestamp INTEGER PRIMARY KEY,
+                    battery_voltage REAL, battery_percent REAL,
+                    cpu_percent REAL, gpu_percent REAL, memory_percent REAL,
+                    temperature_c REAL, jetson_power_w REAL,
+                    sample_count INTEGER NOT NULL
+                )"""
+            )
+        self.initialized = True
+        self.database_available = True
+
+    @staticmethod
+    def _values(sample: dict[str, object]) -> tuple[object, ...]:
+        return tuple(sample.get(column) for column in HISTORY_COLUMNS)
+
+    def _compact(self, connection: sqlite3.Connection, timestamp: int) -> None:
+        raw_cutoff = timestamp - self.raw_retention_seconds
+        summary_cutoff = timestamp - self.summary_retention_seconds
+        connection.execute(
+            """INSERT INTO telemetry_hourly (
+                   timestamp, battery_voltage, battery_percent, cpu_percent,
+                   gpu_percent, memory_percent, temperature_c, jetson_power_w, sample_count
+               )
+               SELECT (timestamp / 3600) * 3600,
+                      AVG(battery_voltage), AVG(battery_percent), AVG(cpu_percent),
+                      AVG(gpu_percent), AVG(memory_percent), AVG(temperature_c),
+                      AVG(jetson_power_w), COUNT(*)
+               FROM telemetry_raw WHERE timestamp < ?
+               GROUP BY (timestamp / 3600) * 3600
+               ON CONFLICT(timestamp) DO UPDATE SET
+                   battery_voltage=excluded.battery_voltage,
+                   battery_percent=excluded.battery_percent,
+                   cpu_percent=excluded.cpu_percent,
+                   gpu_percent=excluded.gpu_percent,
+                   memory_percent=excluded.memory_percent,
+                   temperature_c=excluded.temperature_c,
+                   jetson_power_w=excluded.jetson_power_w,
+                   sample_count=excluded.sample_count""",
+            (raw_cutoff,),
+        )
+        connection.execute("DELETE FROM telemetry_raw WHERE timestamp < ?", (raw_cutoff,))
+        connection.execute("DELETE FROM telemetry_hourly WHERE timestamp < ?", (summary_cutoff,))
+        self.last_cleanup = timestamp
+
+    def _record_sqlite(self, sample: dict[str, object]) -> None:
+        self._initialize()
+        if self.database is None:
+            return
+        timestamp = int(sample["timestamp"])
+        placeholders = ",".join("?" for _ in HISTORY_COLUMNS)
+        with self._connect() as connection:
+            connection.execute(
+                f"INSERT OR REPLACE INTO telemetry_raw ({','.join(HISTORY_COLUMNS)}) VALUES ({placeholders})",
+                self._values(sample),
+            )
+            if timestamp - self.last_cleanup >= 3600:
+                self._compact(connection, timestamp)
+        self.database_available = True
+
+    def _sqlite_samples(self) -> list[dict[str, object]]:
+        self._initialize()
+        if self.database is None:
+            return []
+        cutoff = int(time.time()) - self.window_seconds
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT {','.join(HISTORY_COLUMNS)} FROM telemetry_raw WHERE timestamp >= ? ORDER BY timestamp",
+                (cutoff,),
+            ).fetchall()
+        self.database_available = True
+        return [dict(zip(HISTORY_COLUMNS, row)) for row in rows]
+
+    def _sqlite_last_battery(self) -> dict[str, object] | None:
+        self._initialize()
+        if self.database is None:
+            return None
+        with self._connect() as connection:
+            row = connection.execute(
+                """SELECT timestamp, battery_voltage, battery_percent
+                   FROM telemetry_raw
+                   WHERE battery_voltage IS NOT NULL
+                   ORDER BY timestamp DESC LIMIT 1"""
+            ).fetchone()
+        return dict(zip(("timestamp", "voltage", "percent"), row)) if row else None
+
+    def record(self, payload: dict[str, object]) -> None:
+        timestamp = int(payload.get("timestamp", time.time()))
+        timestamp -= timestamp % HISTORY_SAMPLE_SECONDS
+        system = payload.get("system", {})
+        telemetry = payload.get("telemetry", {})
+        tegra = system.get("tegrastats", {}) if isinstance(system, dict) else {}
+        battery = telemetry.get("battery", {}) if isinstance(telemetry, dict) else {}
+        memory_data = system.get("memory", {}) if isinstance(system, dict) else {}
+        power = system.get("jetson_power", {}) if isinstance(system, dict) else {}
+        temperatures = tegra.get("temperatures_c", {}) if isinstance(tegra, dict) else {}
+
+        sample = {
+            "timestamp": timestamp,
+            "battery_voltage": battery.get("voltage") if battery.get("available") else None,
+            "battery_percent": battery.get("percent") if battery.get("available") else None,
+            "cpu_percent": tegra.get("cpu_percent", system.get("cpu_percent")) if isinstance(tegra, dict) else system.get("cpu_percent"),
+            "gpu_percent": tegra.get("gpu_percent") if tegra.get("available") else None,
+            "memory_percent": memory_data.get("percent") if isinstance(memory_data, dict) else None,
+            "temperature_c": max(
+                (float(value) for value in temperatures.values() if isinstance(value, (int, float))),
+                default=system.get("temperature"),
+            ),
+            "jetson_power_w": power.get("power_w") if power.get("available") else None,
+        }
+        with self.lock:
+            if self.samples and timestamp - int(self.samples[-1]["timestamp"]) < HISTORY_SAMPLE_SECONDS:
+                self.samples[-1] = sample
+            else:
+                self.samples.append(sample)
+            cutoff = timestamp - self.window_seconds
+            while self.samples and int(self.samples[0]["timestamp"]) < cutoff:
+                self.samples.pop(0)
+            if self.database is not None:
+                try:
+                    self._record_sqlite(sample)
+                except (OSError, sqlite3.Error):
+                    self.database_available = False
+
+    def snapshot(self) -> dict[str, object]:
+        with self.lock:
+            samples = [dict(sample) for sample in self.samples]
+            last_battery = next(({
+                "timestamp": sample.get("timestamp"),
+                "voltage": sample.get("battery_voltage"),
+                "percent": sample.get("battery_percent"),
+            } for sample in reversed(samples) if sample.get("battery_voltage") is not None), None)
+            if self.database is not None:
+                try:
+                    samples = self._sqlite_samples()
+                    last_battery = self._sqlite_last_battery()
+                except (OSError, sqlite3.Error):
+                    self.database_available = False
+            return {
+                "window_seconds": self.window_seconds,
+                "sample_seconds": HISTORY_SAMPLE_SECONDS,
+                "storage": "sqlite" if self.database_available else "memory",
+                "raw_retention_days": self.raw_retention_seconds // 86400,
+                "summary_retention_days": self.summary_retention_seconds // 86400,
+                "last_battery": last_battery,
+                "samples": samples,
+            }
+
+
+HISTORY = HistoryBuffer(database=HISTORY_DATABASE)
 
 
 def read_text(path: str, default: str = "") -> str:
@@ -322,27 +530,17 @@ def network_summary() -> dict[str, object]:
     }
 
 
-def ros_summary() -> dict[str, object]:
-    env = os.environ.copy()
-    env["ROS_DOMAIN_ID"] = env.get("ROS_DOMAIN_ID", "30")
-    setup = "/opt/ros/humble/setup.bash"
-    workspace = "/home/jetson/yahboomcar_ws/install/setup.bash"
-    sources = f"source {setup} >/dev/null 2>&1"
-    if Path(workspace).exists():
-        sources += f"; source {workspace} >/dev/null 2>&1"
-    try:
-        result = subprocess.run(
-            ["bash", "-lc", f"{sources}; ros2 node list 2>/dev/null"],
-            capture_output=True,
-            text=True,
-            timeout=1.8,
-            env=env,
-            check=False,
-        )
-        nodes = [line for line in result.stdout.splitlines() if line.strip()]
-        return {"online": bool(nodes), "nodes": len(nodes), "domain": env["ROS_DOMAIN_ID"]}
-    except (OSError, subprocess.TimeoutExpired):
-        return {"online": False, "nodes": 0, "domain": env["ROS_DOMAIN_ID"]}
+def ros_summary(telemetry: dict[str, object] | None = None) -> dict[str, object]:
+    telemetry = telemetry if isinstance(telemetry, dict) else robot_telemetry()
+    graph = telemetry.get("ros_graph", {})
+    graph = graph if isinstance(graph, dict) else {}
+    updated = float(graph.get("updated", 0) or 0)
+    fresh = time.time() - updated < 10
+    return {
+        "online": bool(fresh and graph.get("online")),
+        "nodes": int(graph.get("nodes", 0)) if fresh else 0,
+        "domain": os.environ.get("ROS_DOMAIN_ID", "30"),
+    }
 
 
 def robot_telemetry() -> dict[str, object]:
@@ -355,6 +553,7 @@ def robot_telemetry() -> dict[str, object]:
         "battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
         "speech": {"available": False, "text": "", "speaking": False, "started": 0},
         "mood": {"available": False, "name": "default", "sequence": 0, "received": 0},
+        "events": {"sequence": 0, "values": []},
     }
     try:
         data = json.loads(Path("/tmp/m3-dashboard-telemetry.json").read_text(encoding="utf-8"))
@@ -365,10 +564,86 @@ def robot_telemetry() -> dict[str, object]:
         return default
 
 
-def status() -> dict[str, object]:
-    disk = shutil.disk_usage("/")
+def collect_measurements() -> dict[str, object]:
+    """Collect the values persisted by the background sampler."""
     load = os.getloadavg()[0]
     cpu_count = os.cpu_count() or 1
+    return {
+        "system": {
+            "temperature": cpu_temperature(),
+            "cpu_percent": min(round(load / cpu_count * 100), 100),
+            "memory": memory(),
+            "jetson_power": ina3221_power(),
+            "tegrastats": TEGRASTATS.snapshot(),
+        },
+        "telemetry": robot_telemetry(),
+        "timestamp": int(time.time()),
+    }
+
+
+class MeasurementSampler:
+    """Persist measurements on schedule, independently of dashboard clients."""
+
+    def __init__(self, interval: float = HISTORY_SAMPLE_SECONDS, collector=None, history=None) -> None:
+        self.interval = interval
+        self.collector = collector or collect_measurements
+        self.history = history or HISTORY
+        self.latest: dict[str, object] | None = None
+        self.lock = threading.Lock()
+        self.stopping = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    def sample_once(self) -> dict[str, object]:
+        payload = self.collector()
+        self.history.record(payload)
+        with self.lock:
+            self.latest = payload
+        return payload
+
+    def _run(self) -> None:
+        while not self.stopping.is_set():
+            started = time.monotonic()
+            try:
+                self.sample_once()
+            except Exception as error:  # Keep collection alive after transient sensor errors.
+                print(f"History sampler error: {error}", flush=True)
+            elapsed = time.monotonic() - started
+            self.stopping.wait(max(0.1, self.interval - elapsed))
+
+    def start(self) -> None:
+        if self.thread and self.thread.is_alive():
+            return
+        self.stopping.clear()
+        self.thread = threading.Thread(target=self._run, name="history-sampler", daemon=True)
+        self.thread.start()
+
+    def snapshot(self) -> dict[str, object]:
+        with self.lock:
+            latest = dict(self.latest) if self.latest else None
+        return latest or self.sample_once()
+
+    def stop(self) -> None:
+        self.stopping.set()
+        if self.thread and self.thread.is_alive():
+            self.thread.join(timeout=max(2, self.interval + 1))
+
+
+SAMPLER = MeasurementSampler()
+
+
+def status() -> dict[str, object]:
+    measurements = SAMPLER.snapshot()
+    measurement_system = measurements.get("system", {})
+    system = dict(measurement_system) if isinstance(measurement_system, dict) else {}
+    disk = shutil.disk_usage("/")
+    system.update({
+        "disk_percent": round((disk.used / disk.total) * 100),
+        "disk_free_gb": round(disk.free / 1024**3, 1),
+        "uptime_seconds": int(float(read_text("/proc/uptime", "0").split()[0])),
+    })
+    telemetry = measurements.get("telemetry")
+    if not isinstance(telemetry, dict):
+        telemetry = robot_telemetry()
     return {
         "robot": {
             "name": "KruitbosRos",
@@ -376,21 +651,12 @@ def status() -> dict[str, object]:
             "serial": socket.gethostname().upper(),
             "software": read_text("/home/jetson/Version.txt", "Version unavailable"),
         },
-        "system": {
-            "temperature": cpu_temperature(),
-            "cpu_percent": min(round(load / cpu_count * 100), 100),
-            "memory": memory(),
-            "disk_percent": round((disk.used / disk.total) * 100),
-            "disk_free_gb": round(disk.free / 1024**3, 1),
-            "uptime_seconds": int(float(read_text("/proc/uptime", "0").split()[0])),
-            "jetson_power": ina3221_power(),
-            "tegrastats": TEGRASTATS.snapshot(),
-        },
+        "system": system,
         "network": network_summary(),
-        "ros": ros_summary(),
-        "telemetry": robot_telemetry(),
+        "ros": ros_summary(telemetry),
+        "telemetry": telemetry,
         "server_uptime": int(time.monotonic() - STARTED),
-        "timestamp": int(time.time()),
+        "timestamp": int(measurements.get("timestamp", time.time())),
     }
 
 
@@ -400,6 +666,10 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:
         route = self.path.split("?", 1)[0]
+        if route == "/api/services" or (route.startswith("/api/services/") and route.endswith("/logs")):
+            manager_path = "/v1/services" + route.removeprefix("/api/services")
+            self.proxy_service_manager("GET", manager_path)
+            return
         if route == "/api/status":
             payload = json.dumps(status()).encode("utf-8")
             self.send_response(200)
@@ -411,6 +681,15 @@ class Handler(SimpleHTTPRequestHandler):
             return
         if route == "/api/telemetry":
             payload = json.dumps(robot_telemetry()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route == "/api/history":
+            payload = json.dumps(HISTORY.snapshot()).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
@@ -431,6 +710,9 @@ class Handler(SimpleHTTPRequestHandler):
                     signature_data = dict(data)
                     signature_data.pop("updated", None)
                     signature_data.pop("collector_alive", None)
+                    graph = signature_data.get("ros_graph")
+                    if isinstance(graph, dict):
+                        signature_data["ros_graph"] = {key: value for key, value in graph.items() if key != "updated"}
                     signature = json.dumps(signature_data, sort_keys=True, separators=(",", ":"))
                     if signature != previous:
                         previous = signature
@@ -452,7 +734,22 @@ class Handler(SimpleHTTPRequestHandler):
         super().do_GET()
 
     def do_POST(self) -> None:
-        if self.path.split("?", 1)[0] == "/api/exit":
+        route = self.path.split("?", 1)[0]
+        origin = self.headers.get("Origin", "")
+        if origin and not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost)(?::\d+)?", origin):
+            self.send_error(403, "Cross-origin control request rejected")
+            return
+        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route == "/api/service-stack/stop":
+            if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+                self.send_error(415, "Service controls require application/json")
+                return
+            manager_path = route.replace("/api/services", "/v1/services", 1)
+            manager_path = manager_path.replace("/api/service-profiles", "/v1/profiles", 1)
+            manager_path = manager_path.replace("/api/service-stack", "/v1/stack", 1)
+            length = min(int(self.headers.get("Content-Length", "0")), 4096)
+            self.proxy_service_manager("POST", manager_path, self.rfile.read(length))
+            return
+        if route == "/api/exit":
             payload = b'{"ok": true}'
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -461,18 +758,77 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(payload)
 
             def close_dashboard() -> None:
+                """Stop the kiosk through its owner, after replying to WebKit.
+
+                Window-manager close requests are not reliable while GNOME is
+                showing the overview.  The service manager owns the GTK kiosk
+                process, so it can terminate it deterministically and clean up
+                its PID state at the same time.
+                """
+                connection: HTTPConnection | None = None
                 try:
-                    subprocess.run(
-                        ["/usr/bin/wmctrl", "-c", "KruitbosRos · Robot Overview"],
-                        timeout=2,
-                        check=False,
+                    connection = HTTPConnection(
+                        SERVICE_MANAGER_HOST, SERVICE_MANAGER_PORT, timeout=10
                     )
+                    connection.request(
+                        "POST",
+                        "/v1/services/kiosk/stop",
+                        body=b"{}",
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-M3-Service-Token": read_text(str(SERVICE_MANAGER_TOKEN)),
+                        },
+                    )
+                    connection.getresponse().read()
                 except (OSError, subprocess.TimeoutExpired):
-                    pass
+                    # Keep a best-effort fallback for an older or unavailable
+                    # service manager.  It is intentionally not the primary
+                    # exit mechanism.
+                    try:
+                        subprocess.run(
+                            ["/usr/bin/wmctrl", "-c", "KruitbosRos · Robot Overview"],
+                            timeout=2,
+                            check=False,
+                        )
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+                finally:
+                    if connection is not None:
+                        connection.close()
 
             threading.Timer(0.25, close_dashboard).start()
             return
         self.send_error(404)
+
+    def proxy_service_manager(self, method: str, path: str, body: bytes | None = None) -> None:
+        # Each child in a bundle deliberately gets up to five seconds for a
+        # clean ROS process-group exit before escalation. Larger bundles stop
+        # sequentially, so keep the localhost proxy window long enough to
+        # report the actual result instead of a misleading timeout.
+        connection = HTTPConnection(SERVICE_MANAGER_HOST, SERVICE_MANAGER_PORT, timeout=30)
+        try:
+            headers = {"X-M3-Service-Token": read_text(str(SERVICE_MANAGER_TOKEN))}
+            if body is not None:
+                headers["Content-Type"] = "application/json"
+            connection.request(method, path, body=body, headers=headers)
+            response = connection.getresponse()
+            payload = response.read()
+            self.send_response(response.status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        except OSError:
+            payload = b'{"error":"Robot service manager is unavailable"}'
+            self.send_response(503)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        finally:
+            connection.close()
 
     def log_message(self, fmt: str, *args: object) -> None:
         if self.path.startswith("/api/") and args and str(args[1]) == "200":
@@ -484,6 +840,7 @@ if __name__ == "__main__":
     port = int(os.environ.get("M3_DASHBOARD_PORT", "8765"))
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     TEGRASTATS.start()
+    SAMPLER.start()
 
     def stop_server(_signum: int, _frame: object) -> None:
         raise KeyboardInterrupt
@@ -495,5 +852,6 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         pass
     finally:
+        SAMPLER.stop()
         TEGRASTATS.stop()
         server.server_close()

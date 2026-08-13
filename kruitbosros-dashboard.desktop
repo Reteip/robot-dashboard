@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=KruitbosRos Dashboard
+Comment=Open the KruitbosRos robot touchscreen dashboard
+Exec=/home/jetson/robot-dashboard/launch-dashboard.sh
+Icon=/home/jetson/robot-dashboard/assets/kruitbosros-dashboard-icon.png
+Terminal=false
+Categories=Utility;Robotics;
+Keywords=robot;dashboard;kruitbosros;m3pro;
+StartupNotify=true
+StartupWMClass=KruitbosRos

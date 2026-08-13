@@ -16,21 +16,13 @@ if [ -f /home/jetson/yahboomcar_ws/install/setup.sh ]; then
 fi
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-30}"
 
-# A manual relaunch should replace the visible kiosk, not open behind it.
-if pgrep -f "[p]ython3 ${DASHBOARD_DIR}/kiosk.py" >/dev/null 2>&1; then
-  /usr/bin/wmctrl -c "KruitbosRos · Robot Overview" >/dev/null 2>&1 || \
-    /usr/bin/wmctrl -c "M3 Pro · Robot Overview" >/dev/null 2>&1 || true
-  sleep 1
-  # WebKit can intercept the polite close with its in-page exit dialog. Ensure
-  # a manual relaunch never leaves the previous fullscreen kiosk in front.
-  if pgrep -f "[p]ython3 ${DASHBOARD_DIR}/kiosk.py" >/dev/null 2>&1; then
-    pkill -f "[p]ython3 ${DASHBOARD_DIR}/kiosk.py" >/dev/null 2>&1 || true
-    sleep 1
-  fi
-fi
+# The service manager is a separate user service. Starting it here makes the
+# controls available for manual launches, while closing the kiosk leaves robot
+# services and their logs running independently.
+systemctl --user start robot-service-manager.service >/dev/null 2>&1 || true
 
 if pgrep -f "[p]ython3 ${DASHBOARD_DIR}/telemetry.py" >/dev/null 2>&1 && \
-   ! grep -q '"collector_version":5' /tmp/m3-dashboard-telemetry.json 2>/dev/null; then
+   ! grep -q '"collector_version":8' /tmp/m3-dashboard-telemetry.json 2>/dev/null; then
   pkill -f "[p]ython3 ${DASHBOARD_DIR}/telemetry.py" >/dev/null 2>&1 || true
   sleep 1
 fi
@@ -42,7 +34,7 @@ fi
 # Restart the local server whenever its loaded code predates this UI build.
 if curl --silent --fail "${DASHBOARD_URL}/api/status" >/dev/null 2>&1; then
   loaded_version=$(curl --silent --fail "${DASHBOARD_URL}/api/version" 2>/dev/null || true)
-  if [ "${loaded_version}" != "dashboard-1.4.54" ]; then
+  if [ "${loaded_version}" != "dashboard-1.5.7" ]; then
     pkill -f "[p]ython3 ${DASHBOARD_DIR}/server.py" >/dev/null 2>&1 || true
     sleep 1
   fi
@@ -61,10 +53,19 @@ while [ "${attempt}" -le 30 ]; do
   attempt=$((attempt + 1))
 done
 
-if /usr/bin/python3 -c "import gi; gi.require_version('Gtk', '3.0'); gi.require_version('Gdk', '3.0'); gi.require_version('WebKit2', '4.0'); from gi.repository import Gdk, Gtk, WebKit2" >/dev/null 2>&1; then
-  exec /usr/bin/python3 "${DASHBOARD_DIR}/kiosk.py"
+# The desktop shortcut must start the manager-owned kiosk.  Starting kiosk.py
+# directly would leave the Services screen unable to report or stop it.
+SERVICE_TOKEN_FILE="${HOME}/.local/state/m3pro/services/service-token"
+if [ -r "${SERVICE_TOKEN_FILE}" ]; then
+  service_token=$(tr -d '\r\n' < "${SERVICE_TOKEN_FILE}")
+  if curl --silent --show-error --fail --max-time 10 \
+    -X POST "http://127.0.0.1:8766/v1/services/kiosk/start" \
+    -H "Content-Type: application/json" \
+    -H "X-M3-Service-Token: ${service_token}" \
+    --data '{}' >/dev/null; then
+    exit 0
+  fi
 fi
 
-echo "Dashboard could not start: GTK WebKit2 is unavailable." >&2
-echo "Install gir1.2-webkit2-4.0, then try again." >&2
+echo "Dashboard could not start through the robot service manager." >&2
 exit 1

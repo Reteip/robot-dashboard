@@ -290,6 +290,18 @@
     linear-gradient(90deg,rgba(255,42,64,.045),rgba(41,239,176,.025),rgba(46,121,255,.06)) 0 0/3px 100%;
   opacity:.62;
 }
+
+/* Keep the CRT character when idle but avoid the highest-frequency raster
+   compositing until the robot is active or the user touches the screen. */
+.dashboard[data-view="overview"][data-eyes-idle="true"] .crt-raster {
+  opacity:.38;
+}
+.dashboard[data-view="overview"][data-eyes-idle="true"] .crt-glass-bulge {
+  background:
+    radial-gradient(ellipse at 50% 47%,rgba(144,215,255,.055) 0 18%,transparent 44%),
+    linear-gradient(112deg,rgba(224,245,255,.09) 0%,transparent 22% 73%,rgba(5,12,19,.26) 100%),
+    radial-gradient(ellipse at center,transparent 41%,rgba(0,1,3,.82) 100%);
+}
 .dashboard[data-view="overview"] .crt-sweep {
   z-index:10000;
   height:4px;

@@ -1,0 +1,631 @@
+#!/usr/bin/env python3
+"""Independent process manager for the M3 Pro service dashboard.
+
+The HTTP server binds to localhost only.  Commands are selected from the fixed
+catalog below; no command text supplied by a browser is ever executed.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import signal
+import subprocess
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote
+
+
+ROOT = Path(__file__).resolve().parent
+STATE_DIR = Path(os.environ.get("M3_SERVICE_STATE", Path.home() / ".local/state/m3pro/services"))
+AUTOSTART_FILE = STATE_DIR / "autostart.json"
+TOKEN_FILE = STATE_DIR / "service-token"
+ROS_ENV = "/home/jetson/M3Pro_ws/startup/ros-env.sh"
+ROS_PREFIX = (
+    f"source {ROS_ENV}; export ROS_DOMAIN_ID=${{ROS_DOMAIN_ID:-30}}; "
+    "export MACHINE=${MACHINE:-OrinNano}; "
+)
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+@dataclass(frozen=True)
+class ServiceDefinition:
+    id: str
+    name: str
+    group: str
+    description: str
+    command: str = ""
+    process_pattern: str = ""
+    nodes: tuple[str, ...] = ()
+    dependencies: tuple[str, ...] = ()
+    conflicts: tuple[str, ...] = ()
+    motion_critical: bool = False
+    detail: dict[str, str] = field(default_factory=dict)
+    stop_command: str = ""
+    children: tuple[str, ...] = ()
+    health_file: str = ""
+    health_max_age: int = 0
+
+
+MAPPERS = ("gmapping", "cartographer", "slam_toolbox", "rtabmap")
+LOCALIZERS = ("nav2", "cartographer_localization", "road_network")
+REQUIRED_PACKAGES = {
+    "camera": ("m3pro_bringup",), "lidar": ("m3pro_bringup",),
+    "odometry": ("m3pro_bringup",), "model_tf": ("m3pro_bringup",),
+    "apriltag": ("m3pro_bringup",), "arm": ("m3pro_bringup",),
+    "mcp": ("m3pro_bringup",), "tracker": ("m3pro_bringup",),
+    "pcl_segment": ("m3pro_bringup",), "waste_detect": ("m3pro_bringup",),
+    "kinematics": ("m3pro_bringup",), "common_service": ("m3pro_bringup",),
+    "asr": ("multi_brains_pre",), "openclaw_bridge": ("multi_brains_pre",),
+    "gmapping": ("slam_gmapping",), "cartographer": ("slam_mapping",),
+    "slam_toolbox": ("slam_mapping",), "rtabmap": ("rtabmap_launch",),
+    "nav2": ("M3Pro_navigation",), "cartographer_localization": ("M3Pro_navigation",),
+    "save_map": ("slam_mapping",), "save_pose_graph": ("slam_mapping",),
+}
+REQUIRED_PATHS = {
+    "controller": ("/dev/myserial",),
+    "asr": ("/home/jetson/software/vioce_toolbox_lib/libasr_engine.so.1",),
+    "road_network": ("/home/jetson/M3Pro_ws/RoadNetwork/cli/roadnet",),
+}
+HEALTH_TOPICS = {
+    "controller": ("/battery", "/imu"),
+    "camera": ("/camera/color/image_raw", "/camera/depth/image_raw"),
+    "lidar": ("/scan",),
+    "odometry": ("/odom", "/odom_raw"),
+    "robot_model": ("/joint_states", "/tf"),
+    "arm": ("/arm_status/arm_joint",),
+    "openclaw_bridge": ("/tts",),
+    "telemetry": ("/rosout",),
+    "gmapping": ("/map",), "cartographer": ("/map",), "slam_toolbox": ("/map",),
+    "nav2": ("/plan", "/cmd_vel"), "road_network": ("/road_net_nav",),
+}
+
+
+class TopicMonitor:
+    """Expose topic publisher health cached by the native ROS graph monitor."""
+    def __init__(self) -> None:
+        pass
+
+    def snapshot(self, service_id: str) -> list[dict[str, object]]:
+        return GRAPH.topic_snapshot(service_id)
+
+
+TOPICS = TopicMonitor()
+
+
+class RosGraphMonitor:
+    """Cache ROS graph discovery so UI polling never starts a ROS CLI process."""
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.nodes: set[str] = set()
+        self.topics: dict[str, dict[str, object]] = {}
+        self.mode = "starting"
+        self.error = ""
+        self.stopping = threading.Event()
+
+    @staticmethod
+    def _query() -> set[str]:
+        try:
+            result = subprocess.run(["bash", "-lc", ROS_PREFIX + "ros2 node list 2>/dev/null"], capture_output=True, text=True, timeout=8, check=False)
+            return {line.strip() for line in result.stdout.splitlines() if line.strip()}
+        except (OSError, subprocess.TimeoutExpired):
+            return set()
+
+    def _run(self) -> None:
+        # rclpy graph discovery avoids repeatedly starting the comparatively
+        # expensive ROS CLI. The CLI path is only a compatibility fallback.
+        try:
+            os.environ.setdefault("ROS_DOMAIN_ID", "30")
+            import rclpy
+            rclpy.init(args=None)
+            node = rclpy.create_node("m3_service_health_monitor")
+            with self.lock: self.mode = "rclpy"
+            try:
+                while not self.stopping.is_set():
+                    rclpy.spin_once(node, timeout_sec=0.1)
+                    names = {f"{namespace.rstrip('/')}/{name}" if namespace != "/" else f"/{name}" for name, namespace in node.get_node_names_and_namespaces()}
+                    now = time.time()
+                    topics = {}
+                    for topic in {value for values in HEALTH_TOPICS.values() for value in values}:
+                        publishers = len(node.get_publishers_info_by_topic(topic))
+                        topics[topic] = {"topic": topic, "publishers": publishers, "observed_at": now}
+                    with self.lock:
+                        self.nodes = names
+                        self.topics = topics
+                    self.stopping.wait(5)
+            finally:
+                node.destroy_node()
+                rclpy.shutdown()
+            return
+        except Exception as error:
+            # Never fall back to ros2 CLI here: it starts a persistent daemon,
+            # makes manager shutdown slow, and wastes CPU. Process/file health
+            # remains available while the diagnostic explicitly reports this.
+            with self.lock:
+                self.mode = "unavailable"
+                self.error = f"{type(error).__name__}: {error}"
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, name="service-ros-graph-monitor", daemon=True).start()
+
+    def snapshot(self) -> set[str]:
+        with self.lock: return set(self.nodes)
+
+    def topic_snapshot(self, service_id: str) -> list[dict[str, object]]:
+        now = time.time()
+        with self.lock:
+            return [
+                {
+                    **self.topics.get(topic, {"topic": topic, "publishers": 0, "observed_at": None}),
+                    "age_seconds": round(now - self.topics[topic]["observed_at"], 1)
+                    if topic in self.topics and self.topics[topic].get("observed_at") else None,
+                }
+                for topic in HEALTH_TOPICS.get(service_id, ())
+            ]
+
+    def diagnostic(self) -> dict[str, object]:
+        with self.lock:
+            return {"mode": self.mode, "error": self.error, "nodes": len(self.nodes), "topics": len(self.topics)}
+
+
+GRAPH = RosGraphMonitor()
+
+
+def service_catalog() -> dict[str, ServiceDefinition]:
+    items = [
+        ServiceDefinition("controller", "Controller Link", "core", "micro-ROS serial link to the M3 controller", "source /opt/ros/humble/setup.bash; source /home/jetson/mircoROS_agent/install/setup.bash; until [[ -r /dev/myserial && -w /dev/myserial ]]; do echo \"Waiting for /dev/myserial...\"; sleep 2; done; exec ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/myserial -b 2000000 -v4", "micro_ros_agent.*--dev /dev/myserial", ("/YB_Node",), detail={"device": "/dev/myserial", "topics": "/battery · /imu · /cmd_vel"}),
+        ServiceDefinition("base", "Camera & LiDAR", "core", "Orbbec camera and dual LiDAR fusion", dependencies=("controller",), motion_critical=True, detail={"camera": "Orbbec Dabai DCW2", "lidar": "Dual TOF LiDAR"}, children=("camera", "lidar")),
+        ServiceDefinition("camera", "Orbbec Camera", "core_child", "RGB-D color, depth and camera calibration streams", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=true lidar:=false odometry:=false model_tf:=false arm:=false apriltag:=false", "car_base.launch.py.*camera:=true lidar:=false", ("/camera/camera",), ("controller",), detail={"device": "Orbbec Dabai DCW2", "topics": "/camera/color/image_raw · /camera/depth/image_raw"}),
+        ServiceDefinition("lidar", "Dual LiDAR", "core_child", "Front/rear TOF LiDAR drivers, merge and filtering", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=false lidar:=true odometry:=false model_tf:=false arm:=false apriltag:=false", "car_base.launch.py.*camera:=false lidar:=true", ("/laserscan_multi_merger", "/laser_filter_node"), ("controller",), motion_critical=True, detail={"sensor": "Dual TOF LiDAR", "topics": "/scan · /scan_multi"}),
+        ServiceDefinition("odometry", "Odometry", "core", "EKF state estimation and filtered odometry", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=false lidar:=false odometry:=true model_tf:=false arm:=false apriltag:=false", "car_base.launch.py($| camera:=false lidar:=false odometry:=true)", ("/ekf_filter_node",), ("controller",), (), True, {"topics": "/odom · /imu", "frames": "odom → base_footprint"}),
+        ServiceDefinition("robot_model", "Robot Model & TF", "core", "URDF, joint states, fixed transforms and AprilTag", dependencies=("controller",), detail={"model": "M3 Pro URDF"}, children=("model_tf", "apriltag")),
+        ServiceDefinition("model_tf", "Model & Static TF", "core_child", "URDF robot state, joint states and fixed transforms", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=false lidar:=false odometry:=false model_tf:=true arm:=false apriltag:=false", "car_base.launch.py.*model_tf:=true.*apriltag:=false", ("/robot_state_publisher", "/joint_state_publisher"), ("controller",), detail={"topics": "/joint_states · /tf · /tf_static"}),
+        ServiceDefinition("apriltag", "AprilTag", "core_child", "AprilTag camera detection", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=false lidar:=false odometry:=false model_tf:=false arm:=false apriltag:=true", "car_base.launch.py.*model_tf:=false.*apriltag:=true", dependencies=("camera", "model_tf"), detail={"input": "/camera/color/image_raw"}),
+        ServiceDefinition("arm", "Arm", "core", "Arm status and joint feedback", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=false lidar:=false odometry:=false model_tf:=false arm:=true apriltag:=false", "car_base.launch.py($| camera:=false lidar:=false odometry:=false model_tf:=false arm:=true)", ("/arm_status",), ("controller",), motion_critical=True, detail={"topics": "/arm_status/arm_joint", "joints": "J1–J6"}),
+        ServiceDefinition("mcp", "MCP Robot API", "intelligence", "Robot tool and command interface", ROS_PREFIX + "exec ros2 launch m3pro_bringup mcp_service.launch.py mcp:=true arm_util:=false waste:=false", "mcp_service.launch.py($| mcp:=true arm_util:=false)", ("/mcp_service",), ("base",), motion_critical=True, detail={"node": "/mcp_service"}),
+        ServiceDefinition("vision", "Vision Services", "intelligence", "Object tracking, point clouds and waste recognition", dependencies=("base",), children=("tracker", "pcl_segment", "waste_detect")),
+        ServiceDefinition("tracker", "Object Tracker", "intelligence_child", "Camera object tracking service", ROS_PREFIX + "exec ros2 launch m3pro_bringup arm_util.launch.py tracker:=true pcl:=false kinematics:=false common:=false", "arm_util.launch.py.*tracker:=true.*pcl:=false", ("/super_tracker",), ("base",)),
+        ServiceDefinition("pcl_segment", "Point Cloud Segmentation", "intelligence_child", "Depth point-cloud segmentation service", ROS_PREFIX + "exec ros2 launch m3pro_bringup arm_util.launch.py tracker:=false pcl:=true kinematics:=false common:=false", "arm_util.launch.py.*tracker:=false.*pcl:=true", ("/pcl_segment",), ("base",)),
+        ServiceDefinition("waste_detect", "Waste Detection", "intelligence_child", "Waste object recognition service", ROS_PREFIX + "exec ros2 launch m3pro_bringup mcp_service.launch.py mcp:=false arm_util:=false waste:=true tracker:=false pcl:=false kinematics:=false common:=false", "mcp_service.launch.py.*mcp:=false.*waste:=true", ("/waste_detect",), ("base",)),
+        ServiceDefinition("arm_intelligence", "Arm Intelligence", "intelligence", "Inverse/forward kinematics and common services", dependencies=("arm",), motion_critical=True, children=("kinematics", "common_service")),
+        ServiceDefinition("kinematics", "Arm Kinematics", "intelligence_child", "Inverse and forward arm kinematics", ROS_PREFIX + "exec ros2 launch m3pro_bringup arm_util.launch.py tracker:=false pcl:=false kinematics:=true common:=false", "arm_util.launch.py.*kinematics:=true.*common:=false", ("/kin_ik_fk",), ("arm",), motion_critical=True),
+        ServiceDefinition("common_service", "Common Arm Service", "intelligence_child", "Shared arm intelligence services", ROS_PREFIX + "exec ros2 launch m3pro_bringup arm_util.launch.py tracker:=false pcl:=false kinematics:=false common:=true", "arm_util.launch.py.*kinematics:=false.*common:=true", ("/common_service",), ("arm",), motion_critical=True),
+        ServiceDefinition("asr", "Speech Recognition", "intelligence", "USB microphone speech recognition", ROS_PREFIX + "export LD_LIBRARY_PATH=/home/jetson/software/vioce_toolbox_lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}; exec ros2 run multi_brains_pre asr_detect --ros-args --params-file /home/jetson/M3Pro_ws/install/m3pro_bringup/share/m3pro_bringup/config/common.yaml", "ros2 run multi_brains_pre asr_detect", ("/asr_detect",), detail={"audio": "USB C-Media input", "node": "/asr_detect"}),
+        ServiceDefinition("openclaw_gateway", "OpenClaw Gateway", "intelligence", "OpenClaw user gateway", "systemctl --user start openclaw-gateway.service; exec sleep infinity", "openclaw-gateway|openclaw gateway", detail={"unit": "openclaw-gateway.service"}, stop_command="systemctl --user stop openclaw-gateway.service"),
+        ServiceDefinition("openclaw_bridge", "OpenClaw Bridge", "intelligence", "ROS commands, replies and TTS bridge", ROS_PREFIX + "exec ros2 run multi_brains_pre openclaw_bridge --ros-args --params-file /home/jetson/M3Pro_ws/install/m3pro_bringup/share/m3pro_bringup/config/common.yaml", "ros2 run multi_brains_pre openclaw_bridge", ("/openclaw_bridge",), ("openclaw_gateway", "mcp"), detail={"topics": "/tts", "node": "/openclaw_bridge"}),
+        ServiceDefinition("telemetry", "Telemetry Collector", "system", "ROS and Jetson telemetry persisted to SQLite", ROS_PREFIX + f"exec /usr/bin/python3 {ROOT}/telemetry.py", "python3 .*/robot-dashboard/telemetry.py", ("/m3_dashboard_telemetry",), detail={"storage": "SQLite", "database": str(ROOT / "data/telemetry.sqlite3")}, health_file="/tmp/m3-dashboard-telemetry.json", health_max_age=15),
+        ServiceDefinition("dashboard_api", "Dashboard API", "system", "Local dashboard web and telemetry API", f"exec /usr/bin/python3 {ROOT}/server.py", "python3 .*/robot-dashboard/server.py", detail={"endpoint": "127.0.0.1:8765"}),
+        ServiceDefinition("kiosk", "Kiosk Display", "system", "Fullscreen GTK WebKit dashboard", f"export DISPLAY=${{DISPLAY:-:0}}; export XAUTHORITY=${{XAUTHORITY:-/run/user/1000/gdm/Xauthority}}; exec /usr/bin/python3 {ROOT}/kiosk.py", "python3 .*/robot-dashboard/kiosk.py", (), detail={"display": "DP-1 · 1920×1080", "session": "Local X11 touchscreen"}),
+        ServiceDefinition("audio", "Audio Routing", "system", "USB C-Media microphone and speaker defaults", "pactl set-default-sink alsa_output.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.analog-stereo || true; pactl set-default-source alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback || true; exec sleep infinity", "m3pro-audio-routing", detail={"input": "USB C-Media microphone", "output": "USB C-Media speaker"}),
+        ServiceDefinition("gmapping", "GMapping", "mapping", "2D particle-filter mapping", ROS_PREFIX + "exec ros2 launch slam_gmapping slam_gmapping.launch.py", "ros2 launch slam_gmapping slam_gmapping.launch.py", ("/slam_gmapping",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "gmapping"), True, {"output": "raster map"}),
+        ServiceDefinition("cartographer", "Cartographer", "mapping", "2D graph-based mapping", ROS_PREFIX + "exec ros2 launch slam_mapping cartographer.launch.py", "ros2 launch slam_mapping cartographer.launch.py", ("/cartographer_node",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "cartographer"), True, {"output": "raster map · pbstream"}),
+        ServiceDefinition("slam_toolbox", "Slam Toolbox", "mapping", "Online asynchronous 2D mapping", ROS_PREFIX + "exec ros2 launch slam_mapping online_async_launch.py", "ros2 launch slam_mapping online_async_launch.py", ("/slam_toolbox",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "slam_toolbox"), True, {"output": "raster map · pose graph"}),
+        ServiceDefinition("rtabmap", "RTAB-Map", "mapping", "RGB-D mapping and localization", ROS_PREFIX + "exec ros2 launch rtabmap_launch rtabmap.launch.py rgb_topic:=/camera/color/image_raw depth_topic:=/camera/depth/image_raw camera_info_topic:=/camera/color/camera_info odom_topic:=/odom", "ros2 launch rtabmap_launch rtabmap.launch.py", (), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "rtabmap"), True, {"output": "~/.ros/rtabmap.db"}),
+        ServiceDefinition("nav2", "Navigation", "mode", "Nav2 navigation on a saved map", ROS_PREFIX + "exec ros2 launch M3Pro_navigation navigation2.launch.py", "ros2 launch M3Pro_navigation navigation2.launch.py", ("/bt_navigator", "/controller_server"), ("controller", "base", "odometry"), tuple(MAPPERS + ("cartographer_localization", "road_network")), True, {"localization": "AMCL / Slam Toolbox / Cartographer / RTAB-Map"}),
+        ServiceDefinition("cartographer_localization", "Rapid Relocalization", "mode", "Cartographer pbstream localization", ROS_PREFIX + "exec ros2 launch M3Pro_navigation cartographer_localization.launch.py", "ros2 launch M3Pro_navigation cartographer_localization.launch.py", ("/cartographer_node",), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "road_network")), True, {"map": "pbstream"}),
+        ServiceDefinition("road_network", "Road Network", "mode", "Docker road-network navigation stack", "/home/jetson/M3Pro_ws/RoadNetwork/cli/roadnet start; exec sleep infinity", "docker.*roadnet|roadnet_nav2.launch.py", (), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "cartographer_localization")), True, {"container": "roadnet", "map": "map.yaml · map.geojson"}, "/home/jetson/M3Pro_ws/RoadNetwork/cli/roadnet off"),
+        ServiceDefinition("save_map", "Save Raster Map", "mapping_action", "Save the current occupancy grid", ROS_PREFIX + "exec ros2 launch slam_mapping save_map.launch.py", "ros2 launch slam_mapping save_map.launch.py", detail={"output": "M3Pro_navigation/map"}),
+        ServiceDefinition("save_pose_graph", "Save Pose Graph", "mapping_action", "Save Slam Toolbox map and pose graph", ROS_PREFIX + "exec ros2 launch slam_mapping save_slamtoolbox_map.launch.py", "ros2 launch slam_mapping save_slamtoolbox_map.launch.py", detail={"output": "~/map"}),
+        ServiceDefinition("save_pbstream", "Save PBStream", "mapping_action", "Write the active Cartographer state", ROS_PREFIX + "exec ros2 service call /write_state cartographer_ros_msgs/srv/WriteState \"{filename: '/home/jetson/map/latest.pbstream'}\"", "ros2 service call /write_state", detail={"output": "/home/jetson/map/latest.pbstream"}),
+    ]
+    return {item.id: item for item in items}
+
+
+CATALOG = service_catalog()
+STANDARD_PROFILE = ("controller", "base", "odometry", "robot_model", "arm", "mcp", "vision", "arm_intelligence", "asr", "openclaw_gateway", "openclaw_bridge", "audio", "telemetry", "dashboard_api")
+PRIMARY_SERVICES = STANDARD_PROFILE + ("kiosk",)
+
+
+def service_token() -> str:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        token = TOKEN_FILE.read_text(encoding="utf-8").strip()
+        if len(token) >= 32:
+            TOKEN_FILE.chmod(0o600)
+            return token
+    except OSError:
+        pass
+    token = secrets.token_hex(32)
+    TOKEN_FILE.write_text(token + "\n", encoding="utf-8")
+    TOKEN_FILE.chmod(0o600)
+    return token
+
+
+SERVICE_TOKEN = service_token()
+
+
+class ServiceManager:
+    def __init__(self, state_dir: Path = STATE_DIR) -> None:
+        self.state_dir = state_dir
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.RLock()
+        self.started_at: dict[str, float] = {}
+        self.processes: dict[str, subprocess.Popen[str]] = {}
+        self.failures: dict[str, int] = {}
+        self.autostart = self._load_autostart()
+
+    def _load_autostart(self) -> set[str]:
+        try:
+            values = json.loads((self.state_dir / "autostart.json").read_text(encoding="utf-8"))
+            return {value for value in values if value in CATALOG}
+        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+            return set()
+
+    def _save_autostart(self) -> None:
+        target = self.state_dir / "autostart.json"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(sorted(self.autostart), indent=2) + "\n", encoding="utf-8")
+
+    def _pidfile(self, service_id: str) -> Path:
+        return self.state_dir / f"{service_id}.pid"
+
+    def _logfile(self, service_id: str) -> Path:
+        return self.state_dir / f"{service_id}.log"
+
+    @staticmethod
+    @lru_cache(maxsize=None)
+    def package_available(package: str) -> bool:
+        try:
+            from ament_index_python.packages import get_package_prefix
+            get_package_prefix(package)
+            return True
+        except Exception:
+            return False
+
+    @staticmethod
+    def missing_requirements(service_id: str) -> list[str]:
+        missing = [path for path in REQUIRED_PATHS.get(service_id, ()) if not Path(path).exists()]
+        for package in REQUIRED_PACKAGES.get(service_id, ()):
+            if not ServiceManager.package_available(package): missing.append(f"ROS package {package}")
+        return missing
+
+    def _owned_pid(self, service_id: str) -> int | None:
+        process = self.processes.get(service_id)
+        if process is not None and process.poll() is not None:
+            self.processes.pop(service_id, None)
+            self._pidfile(service_id).unlink(missing_ok=True)
+            self.started_at.pop(service_id, None)
+            if process.returncode:
+                self.failures[service_id] = int(process.returncode)
+            return None
+        try:
+            pid = int(self._pidfile(service_id).read_text().strip())
+            os.kill(pid, 0)
+            return pid
+        except (OSError, ValueError):
+            self._pidfile(service_id).unlink(missing_ok=True)
+            return None
+
+    @staticmethod
+    def _external_pid(pattern: str) -> int | None:
+        return ServiceManager._external_pid_from_snapshot(pattern, ServiceManager.process_snapshot())
+
+    @staticmethod
+    def process_snapshot() -> list[tuple[int, str]]:
+        """Read the process table once for a complete dashboard snapshot."""
+        try:
+            result = subprocess.run(["ps", "-eo", "pid=,args="], capture_output=True, text=True, timeout=1, check=False)
+            rows = []
+            for line in result.stdout.splitlines():
+                parts = line.strip().split(maxsplit=1)
+                if len(parts) == 2 and parts[0].isdigit(): rows.append((int(parts[0]), parts[1]))
+            return rows
+        except (OSError, subprocess.TimeoutExpired):
+            return []
+
+    @staticmethod
+    def _external_pid_from_snapshot(pattern: str, processes: list[tuple[int, str]]) -> int | None:
+        try:
+            return next((pid for pid, command in processes if pid != os.getpid() and re.search(pattern, command)), None)
+        except re.error:
+            return None
+
+    @staticmethod
+    def ros_nodes() -> set[str]:
+        return GRAPH.snapshot()
+
+    def status(self, service_id: str, nodes: set[str] | None = None, processes: list[tuple[int, str]] | None = None) -> dict[str, object]:
+        definition = CATALOG[service_id]
+        public_definition = asdict(definition)
+        for private_field in ("command", "process_pattern", "stop_command", "health_file", "health_max_age"):
+            public_definition.pop(private_field, None)
+        nodes = nodes if nodes is not None else self.ros_nodes()
+        if definition.children:
+            child_states = [self.status(child_id, nodes, processes) for child_id in definition.children]
+            rank = {"failed": 6, "unavailable": 5, "degraded": 4, "starting": 3, "external": 2, "running": 2, "stopped": 1}
+            state = max((child["state"] for child in child_states), key=lambda value: rank.get(value, 0))
+            if all(child["state"] == "stopped" for child in child_states): state = "stopped"
+            elif all(child["state"] in ("running", "external") for child in child_states): state = "running"
+            elif state in ("running", "external", "stopped"): state = "degraded"
+            diagnosis = " · ".join(f'{child["name"]}: {child["state"]}' for child in child_states)
+            return {
+                **public_definition, "state": state, "diagnosis": diagnosis, "pid": None,
+                "available": all(child.get("available", True) for child in child_states),
+                "missing_requirements": [item for child in child_states for item in child.get("missing_requirements", [])],
+                "owned": any(child["owned"] for child in child_states), "autostart": service_id in self.autostart,
+                "present_nodes": [node for child in child_states for node in child["present_nodes"]],
+                "missing_nodes": [node for child in child_states for node in child["missing_nodes"]],
+                "started_at": None, "uptime_seconds": None, "topic_health": [],
+                "log": " · ".join(child["log"] for child in child_states),
+            }
+        pid = self._owned_pid(service_id)
+        external_pid = None if pid or not definition.process_pattern else (
+            self._external_pid_from_snapshot(definition.process_pattern, processes)
+            if processes is not None else self._external_pid(definition.process_pattern)
+        )
+        present_nodes = [node for node in definition.nodes if node in nodes]
+        missing_nodes = [node for node in definition.nodes if node not in nodes]
+        if definition.health_file:
+            try: file_healthy = time.time() - Path(definition.health_file).stat().st_mtime <= definition.health_max_age
+            except OSError: file_healthy = False
+            if file_healthy:
+                present_nodes = list(definition.nodes)
+                missing_nodes = []
+        # A ROS graph entry can remain visible briefly after a crash. Require a
+        # real process as the ownership signal, then use nodes/files/topics to
+        # decide whether that process is healthy.
+        running = bool(pid or external_pid)
+        missing_requirements = self.missing_requirements(service_id)
+        if not running:
+            if missing_requirements:
+                state = "unavailable"
+                diagnosis = "Unavailable: " + ", ".join(missing_requirements)
+            elif service_id in self.failures:
+                state = "failed"
+                diagnosis = f"Process exited with code {self.failures[service_id]}"
+            else:
+                state = "stopped"
+                diagnosis = "Service is not running"
+        elif pid and time.time() - self.started_at.get(service_id, 0) < 8 and missing_nodes:
+            state = "starting"
+            diagnosis = "Waiting for required ROS nodes"
+        elif missing_nodes:
+            state = "degraded"
+            diagnosis = "Missing: " + ", ".join(missing_nodes)
+        elif external_pid and not pid:
+            state = "external"
+            diagnosis = "Running outside the service manager"
+        else:
+            state = "running"
+            diagnosis = "All configured health checks pass"
+        return {
+            **public_definition, "state": state, "diagnosis": diagnosis,
+            "available": not missing_requirements, "missing_requirements": missing_requirements,
+            "pid": pid or external_pid, "owned": bool(pid), "autostart": service_id in self.autostart,
+            "present_nodes": present_nodes, "missing_nodes": missing_nodes,
+            "started_at": int(self.started_at.get(service_id, 0)) or None,
+            "uptime_seconds": round(time.time() - self.started_at[service_id]) if service_id in self.started_at and pid else None,
+            "topic_health": TOPICS.snapshot(service_id),
+            "log": str(self._logfile(service_id)),
+        }
+
+    def snapshot(self) -> dict[str, object]:
+        nodes = self.ros_nodes()
+        processes = self.process_snapshot()
+        services = [self.status(service_id, nodes, processes) for service_id in CATALOG]
+        primary = [item for item in services if item["id"] in PRIMARY_SERVICES]
+        healthy = sum(item["state"] in ("running", "external") for item in primary)
+        states = {item["state"] for item in primary}
+        if states & {"failed", "degraded"}:
+            overall = "degraded"
+        elif "starting" in states:
+            overall = "starting"
+        elif "stopping" in states:
+            overall = "stopping"
+        elif healthy:
+            overall = "running"
+        else:
+            # Stopped and unavailable optional components are intentional
+            # states; their individual rows retain the detailed indication.
+            overall = "stopped"
+        return {"services": services, "healthy": healthy, "total": len(primary), "state": overall, "health_monitor": GRAPH.diagnostic(), "timestamp": int(time.time())}
+
+    def _safe_zero_motion(self) -> None:
+        try:
+            subprocess.run(["bash", "-lc", ROS_PREFIX + "timeout 2 ros2 topic pub --once /cmd_vel geometry_msgs/msg/Twist '{}' >/dev/null 2>&1"], timeout=3, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    def start(self, service_id: str) -> dict[str, object]:
+        definition = CATALOG[service_id]
+        with self.lock:
+            missing_requirements = self.missing_requirements(service_id)
+            if missing_requirements:
+                raise RuntimeError("Unavailable: " + ", ".join(missing_requirements))
+            current = self.status(service_id, set())
+            if current["state"] not in ("stopped", "failed"):
+                return current
+            active = {value: self.status(value, set())["state"] for value in definition.conflicts}
+            conflicts = [value for value, state in active.items() if state in ("running", "external", "starting", "degraded")]
+            if conflicts:
+                raise RuntimeError("Stop conflicting service(s): " + ", ".join(conflicts))
+            missing = [value for value in definition.dependencies if self.status(value, set())["state"] == "stopped"]
+            if missing:
+                raise RuntimeError("Start required service(s): " + ", ".join(missing))
+            if definition.children:
+                errors = []
+                for child_id in definition.children:
+                    try: self.start(child_id)
+                    except RuntimeError as error: errors.append(f"{child_id}: {error}")
+                if errors: raise RuntimeError("; ".join(errors))
+                return self.status(service_id, set())
+            self.failures.pop(service_id, None)
+            log = self._logfile(service_id).open("a", encoding="utf-8")
+            log.write(f"\n{time.strftime('%Y-%m-%dT%H:%M:%S%z')} START {definition.name}\n")
+            log.flush()
+            process = subprocess.Popen(["/usr/bin/bash", "-lc", definition.command], cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT, start_new_session=True, text=True)
+            log.close()
+            self.processes[service_id] = process
+            self._pidfile(service_id).write_text(f"{process.pid}\n")
+            self.started_at[service_id] = time.time()
+            return self.status(service_id, set())
+
+    def stop(self, service_id: str) -> dict[str, object]:
+        definition = CATALOG[service_id]
+        with self.lock:
+            if definition.children:
+                if definition.motion_critical: self._safe_zero_motion()
+                for child_id in reversed(definition.children): self.stop(child_id)
+                return self.status(service_id, set())
+            pid = self._owned_pid(service_id)
+            external_pid = None if pid else self._external_pid(definition.process_pattern)
+            if not pid and not external_pid:
+                return self.status(service_id, set())
+            if definition.motion_critical:
+                self._safe_zero_motion()
+            if pid:
+                process = self.processes.get(service_id)
+                try:
+                    os.killpg(pid, signal.SIGTERM)
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        # os.kill(pid, 0) succeeds for a short-lived zombie.
+                        # A manager-owned Popen gives us the actual exit state
+                        # immediately, so touchscreen controls do not wait the
+                        # full graceful-stop timeout.
+                        if process is not None and process.poll() is not None:
+                            break
+                        try:
+                            os.kill(pid, 0)
+                        except OSError:
+                            break
+                        time.sleep(0.1)
+                    else:
+                        os.killpg(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            elif definition.stop_command:
+                subprocess.run(["/usr/bin/bash", "-lc", definition.stop_command], cwd=str(ROOT), timeout=15, check=False)
+            else:
+                subprocess.run(["pkill", "-TERM", "-f", definition.process_pattern], timeout=3, check=False)
+            if external_pid:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    try: os.kill(external_pid, 0)
+                    except OSError: break
+                    time.sleep(0.1)
+                else:
+                    if definition.process_pattern:
+                        subprocess.run(["pkill", "-KILL", "-f", definition.process_pattern], timeout=3, check=False)
+            self._pidfile(service_id).unlink(missing_ok=True)
+            self.started_at.pop(service_id, None)
+            process = self.processes.pop(service_id, None)
+            if process is not None:
+                try: process.wait(timeout=1)
+                except subprocess.TimeoutExpired: pass
+            # SIGTERM/SIGKILL above was requested by this manager.  It is an
+            # intentional stop, not a service crash; a concurrent status poll
+            # may have observed the non-zero signal return code meanwhile.
+            self.failures.pop(service_id, None)
+            return self.status(service_id, set())
+
+    def action(self, service_id: str, action: str) -> dict[str, object]:
+        if service_id not in CATALOG:
+            raise KeyError(service_id)
+        if action == "start": return self.start(service_id)
+        if action == "stop": return self.stop(service_id)
+        if action == "restart":
+            if self.status(service_id, set())["state"] != "stopped": self.stop(service_id)
+            return self.start(service_id)
+        raise ValueError(action)
+
+    def set_autostart(self, service_id: str, enabled: bool) -> dict[str, object]:
+        if service_id not in CATALOG: raise KeyError(service_id)
+        if enabled: self.autostart.add(service_id)
+        else: self.autostart.discard(service_id)
+        self._save_autostart()
+        return self.status(service_id, set())
+
+    def tail(self, service_id: str, lines: int = 12) -> list[str]:
+        if service_id not in CATALOG: raise KeyError(service_id)
+        if CATALOG[service_id].children:
+            output = []
+            for child_id in CATALOG[service_id].children:
+                output.extend([f"[{child_id}] {line}" for line in self.tail(child_id, lines)])
+            return output[-max(1, min(lines, 100)):]
+        try:
+            raw_lines = self._logfile(service_id).read_text(encoding="utf-8", errors="replace").splitlines()
+            return [ANSI_ESCAPE_RE.sub("", line) for line in raw_lines[-max(1, min(lines, 100)):]]
+        except OSError:
+            return []
+
+    def start_profile(self, profile: str) -> dict[str, object]:
+        if profile != "standard": raise KeyError(profile)
+        results, errors = [], []
+        for service_id in STANDARD_PROFILE:
+            try: results.append(self.start(service_id))
+            except RuntimeError as error: errors.append({"service": service_id, "error": str(error)})
+        return {"profile": profile, "services": results, "errors": errors}
+
+    def stop_stack(self) -> dict[str, object]:
+        stopped, errors = [], []
+        for service_id in reversed(tuple(CATALOG)):
+            if not CATALOG[service_id].motion_critical and service_id in ("telemetry", "dashboard_api", "kiosk"): continue
+            if self._owned_pid(service_id):
+                try: stopped.append(self.stop(service_id)["id"])
+                except RuntimeError as error: errors.append({"service": service_id, "error": str(error)})
+        return {"stopped": stopped, "errors": errors}
+
+
+MANAGER = ServiceManager()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _json(self, status: int, payload: object) -> None:
+        body = json.dumps(payload).encode()
+        try:
+            self.send_response(status); self.send_header("Content-Type", "application/json"); self.send_header("Cache-Control", "no-store"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def do_GET(self) -> None:
+        if not secrets.compare_digest(self.headers.get("X-M3-Service-Token", ""), SERVICE_TOKEN):
+            return self._json(403, {"error": "Forbidden"})
+        parts = [unquote(value) for value in self.path.split("?", 1)[0].strip("/").split("/") if value]
+        try:
+            if parts == ["v1", "services"]: return self._json(200, MANAGER.snapshot())
+            if len(parts) == 3 and parts[:2] == ["v1", "services"]: return self._json(200, MANAGER.status(parts[2]))
+            if len(parts) == 4 and parts[:2] == ["v1", "services"] and parts[3] == "logs": return self._json(200, {"lines": MANAGER.tail(parts[2])})
+            self._json(404, {"error": "Not found"})
+        except KeyError: self._json(404, {"error": "Unknown service"})
+
+    def do_POST(self) -> None:
+        if not secrets.compare_digest(self.headers.get("X-M3-Service-Token", ""), SERVICE_TOKEN):
+            return self._json(403, {"error": "Forbidden"})
+        parts = [unquote(value) for value in self.path.split("?", 1)[0].strip("/").split("/") if value]
+        try:
+            length = min(int(self.headers.get("Content-Length", "0")), 4096)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if len(parts) == 4 and parts[:2] == ["v1", "services"] and parts[3] in ("start", "stop", "restart"):
+                return self._json(200, MANAGER.action(parts[2], parts[3]))
+            if len(parts) == 4 and parts[:2] == ["v1", "services"] and parts[3] == "autostart":
+                return self._json(200, MANAGER.set_autostart(parts[2], bool(body.get("enabled"))))
+            if parts == ["v1", "profiles", "standard", "start"]: return self._json(200, MANAGER.start_profile("standard"))
+            if parts == ["v1", "stack", "stop"] and body.get("confirm") is True: return self._json(200, MANAGER.stop_stack())
+            self._json(404, {"error": "Not found"})
+        except (KeyError, ValueError, json.JSONDecodeError) as error: self._json(400, {"error": str(error)})
+        except RuntimeError as error: self._json(409, {"error": str(error)})
+
+    def log_message(self, fmt: str, *args: object) -> None:
+        return
+
+
+def main() -> None:
+    GRAPH.start()
+    server = ThreadingHTTPServer(("127.0.0.1", 8766), Handler)
+    ordered_autostart = [service_id for service_id in STANDARD_PROFILE if service_id in MANAGER.autostart]
+    ordered_autostart.extend(sorted(MANAGER.autostart - set(ordered_autostart)))
+    for service_id in ordered_autostart:
+        try: MANAGER.start(service_id)
+        except RuntimeError: pass
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

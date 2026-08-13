@@ -65,9 +65,11 @@ def loaded(webview: WebKit2.WebView, event: WebKit2.LoadEvent) -> None:
     if event != WebKit2.LoadEvent.FINISHED:
         return
     snapshot_view = json.dumps(os.environ.get("VISUAL_SNAPSHOT_VIEW", "overview"))
+    snapshot_detail = "true" if os.environ.get("VISUAL_SERVICE_DETAIL") == "1" else "false"
     script = r"""
       (() => {
         const snapshotView = __VISUAL_SNAPSHOT_VIEW__;
+        const snapshotDetail = __VISUAL_SERVICE_DETAIL__;
         const dashboard = document.querySelector('.dashboard');
         const face = document.getElementById('robot-face');
         dashboard.dataset.view = 'overview';
@@ -190,6 +192,63 @@ def loaded(webview: WebKit2.WebView, event: WebKit2.LoadEvent) -> None:
           visibleCards: visibleCards.length,
           crtLayerHidden: getComputedStyle(document.querySelector('.crt-glass-bulge')).display === 'none',
         };
+        const sampleService = (id,name,group,state='running',children=[]) => ({
+          id,name,group,state,description:`${name} service`,diagnosis:state === 'degraded' ? 'Waiting for localization' : 'All configured health checks pass',
+          owned:true,autostart:true,pid:1234,uptime_seconds:125,dependencies:[],conflicts:[],children,nodes:[],present_nodes:[],missing_nodes:[],topic_health:[],detail:{},log:'/tmp/service.log'
+        });
+        const sampleServices = [
+          sampleService('controller','Controller Link','core'), sampleService('base','Camera & LiDAR','core','running',['camera','lidar']),
+          sampleService('camera','Orbbec Camera','core_child'), sampleService('lidar','Dual LiDAR','core_child'),
+          sampleService('odometry','Odometry','core'), sampleService('robot_model','Robot Model & TF','core'), sampleService('arm','Arm','core'),
+          sampleService('mcp','MCP Robot API','intelligence'), sampleService('vision','Vision Services','intelligence'),
+          sampleService('arm_intelligence','Arm Intelligence','intelligence'), sampleService('asr','Speech Recognition','intelligence','starting'),
+          sampleService('openclaw_gateway','OpenClaw Gateway','intelligence'), sampleService('openclaw_bridge','OpenClaw Bridge','intelligence','degraded'),
+          sampleService('telemetry','Telemetry Collector','system'), sampleService('dashboard_api','Dashboard API','system'),
+          sampleService('kiosk','Kiosk Display','system'), sampleService('audio','Audio Routing','system'),
+          sampleService('gmapping','GMapping','mapping','stopped'), sampleService('cartographer','Cartographer','mapping','stopped'),
+          sampleService('slam_toolbox','Slam Toolbox','mapping','stopped'), sampleService('rtabmap','RTAB-Map','mapping','stopped'),
+          sampleService('nav2','Navigation','mode','degraded'), sampleService('cartographer_localization','Rapid Relocalization','mode','stopped'),
+          sampleService('road_network','Road Network','mode','stopped')
+        ];
+        const samplePayload = {services:sampleServices,state:'degraded',healthy:12,total:15};
+        window.fetch = async url => new Response(JSON.stringify(String(url).includes('/logs') ? {lines:['Camera ready','LiDAR publishing /scan','Health check passed']} : samplePayload), {status:200,headers:{'Content-Type':'application/json'}});
+        servicesById = new Map(sampleServices.map(service => [service.id,service]));
+        renderServiceGroup('core-service-list', SERVICE_GROUPS.core);
+        renderServiceGroup('intelligence-service-list', SERVICE_GROUPS.intelligence);
+        renderModes(); renderSystemServices(); renderServiceIssue();
+        const fixtureOverall = document.getElementById('service-overall');
+        fixtureOverall.className = 'service-overall state-degraded'; fixtureOverall.textContent = 'DEGRADED · 12/15';
+        dashboard.dataset.view = 'services';
+        const serviceView = document.querySelector('.services-view');
+        const serviceRows = [...document.querySelectorAll('.service-row')].map(node => node.getBoundingClientRect());
+        const servicePower = [...document.querySelectorAll('.service-power')].map(node => node.getBoundingClientRect());
+        const services = {
+          noScroll: serviceView.scrollHeight <= serviceView.clientHeight + 1 && document.body.scrollHeight <= innerHeight + 1,
+          rowCount: serviceRows.length,
+          minRowHeight: Math.min(...serviceRows.map(box => box.height)),
+          minPowerWidth: Math.min(...servicePower.map(box => box.width)),
+          minPowerHeight: Math.min(...servicePower.map(box => box.height)),
+          columns: getComputedStyle(document.querySelector('.services-columns')).gridTemplateColumns.split(' ').length,
+          insideViewport: [...document.querySelectorAll('.services-view button')].every(node => { const box=node.getBoundingClientRect(); return box.left >= -1 && box.right <= innerWidth + 1 && box.top >= -1 && box.bottom <= innerHeight + 1; }),
+        };
+        try {
+          openServiceDetail('base');
+          const detailDialog = document.getElementById('service-detail-dialog');
+          const detailShell = detailDialog.querySelector('.service-detail-shell');
+          const detailActions = [...detailDialog.querySelectorAll('.service-detail-actions button, .detail-autostart')].map(node => node.getBoundingClientRect());
+          const detailChildren = [...detailDialog.querySelectorAll('.detail-child-service')].map(node => node.getBoundingClientRect());
+          services.detail = {
+            open:detailDialog.open,
+            noScroll:detailShell.scrollHeight <= detailShell.clientHeight + 1,
+            childCount:detailChildren.length,
+            minChildHeight:detailChildren.length ? Math.min(...detailChildren.map(box => box.height)) : 0,
+            minActionHeight:detailActions.length ? Math.min(...detailActions.map(box => box.height)) : 0,
+            insideViewport:[...detailActions,...detailChildren].every(box => box.left >= -1 && box.right <= innerWidth + 1 && box.top >= -1 && box.bottom <= innerHeight + 1),
+          };
+          if (!snapshotDetail) closeServiceDetail();
+        } catch (error) {
+          services.detail = {open:false,noScroll:false,childCount:0,minChildHeight:0,minActionHeight:0,insideViewport:false,error:String(error)};
+        }
         dashboard.dataset.view = snapshotView;
         document.querySelectorAll('.nav-button').forEach(button => {
           const active = button.dataset.view === snapshotView;
@@ -197,10 +256,11 @@ def loaded(webview: WebKit2.WebView, event: WebKit2.LoadEvent) -> None:
           button.setAttribute('aria-pressed', String(active));
         });
         dashboard.offsetHeight;
-        return JSON.stringify({overview, status, viewport:{width:innerWidth,height:innerHeight}});
+        return JSON.stringify({overview, status, services, viewport:{width:innerWidth,height:innerHeight}});
       })()
     """
     script = script.replace("__VISUAL_SNAPSHOT_VIEW__", snapshot_view)
+    script = script.replace("__VISUAL_SERVICE_DETAIL__", snapshot_detail)
     webview.run_javascript(script, None, finish_javascript)
 
 
@@ -226,7 +286,7 @@ def main() -> int:
     window.add(webview)
     window.show_all()
     webview.load_uri((ROOT / "index.html").as_uri())
-    GLib.timeout_add_seconds(12, timeout)
+    GLib.timeout_add_seconds(25, timeout)
     Gtk.main()
     if failure or result is None:
         print(f"visual probe failed: {failure or 'no result'}", file=sys.stderr)
@@ -234,6 +294,7 @@ def main() -> int:
     print(json.dumps(result, indent=2))
     overview = result["overview"]
     status = result["status"]
+    services = result["services"]
     checks = [
         overview["centerError"] <= 1,
         overview["equalSize"],
@@ -243,6 +304,19 @@ def main() -> int:
         status["cardsInside"],
         status["visibleCards"] >= 10,
         status["crtLayerHidden"],
+        services["noScroll"],
+        services["rowCount"] >= 11,
+        services["minRowHeight"] >= 54,
+        services["minPowerWidth"] >= 100,
+        services["minPowerHeight"] >= 44,
+        services["columns"] == 3,
+        services["insideViewport"],
+        services["detail"]["open"],
+        services["detail"]["noScroll"],
+        services["detail"]["childCount"] == 2,
+        services["detail"]["minChildHeight"] >= 54,
+        services["detail"]["minActionHeight"] >= 60,
+        services["detail"]["insideViewport"],
         all(item["insideViewport"] and item["nonzero"] for item in overview["expressions"].values()),
     ]
     pinched_expressions = {

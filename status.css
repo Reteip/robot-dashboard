@@ -80,6 +80,7 @@
 .dashboard[data-view="status"] .connectivity::before { background:linear-gradient(transparent,rgba(54,199,242,.7),transparent); }
 .dashboard[data-view="status"] .joints-card::before,
 .dashboard[data-view="status"] .pose-card::before { background:linear-gradient(transparent,rgba(77,169,255,.64),transparent); }
+.dashboard[data-view="status"] .messages-card::before { background:linear-gradient(transparent,rgba(87,210,184,.7),transparent); }
 
 @media(max-height:650px) {
   .signal-readout i{height:10px}

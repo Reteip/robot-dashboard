@@ -7,6 +7,8 @@ const {
   animationBlend,
   batteryKnobRotation,
   clamp,
+  chartPath,
+  finiteNumber,
   formatUptime,
   parseRobotPose,
   preloadSpriteAssets,
@@ -36,7 +38,7 @@ const face = {dataset: {}};
 showExpression(face, 'happy', 500, 1000);
 assert.equal(face.dataset.expression, 'happy');
 
-assert.equal(assetUrl('assets/example.png'), 'assets/example.png?v=dashboard-1.4.54');
+assert.equal(assetUrl('assets/example.png'), 'assets/example.png?v=dashboard-1.5.7');
 assert.equal(CRT_SPRITES.statusPressed, 'assets/crt-button-status-pressed.png');
 assert.equal(CRT_SPRITES.batteryKnob, 'assets/crt-battery-knob.png');
 
@@ -46,8 +48,8 @@ global.Image = class {
 };
 assert.equal(preloadSpriteAssets(['assets/a.png', 'assets/b.png']), 2);
 assert.deepEqual(preloaded, [
-  'assets/a.png?v=dashboard-1.4.54',
-  'assets/b.png?v=dashboard-1.4.54',
+  'assets/a.png?v=dashboard-1.5.7',
+  'assets/b.png?v=dashboard-1.5.7',
 ]);
 delete global.Image;
 
@@ -71,5 +73,16 @@ assert.equal(knob.attributes['aria-label'], 'Battery 74%');
 assert.equal(setBatteryKnob(null), 74);
 assert.equal(knob.style.values['--battery-angle'], '145.80deg');
 delete global.document;
+
+assert.equal(finiteNumber(null), null);
+assert.equal(finiteNumber(''), null);
+assert.equal(finiteNumber('42.5'), 42.5);
+const historyPath = chartPath([
+  {timestamp: 100, cpu_percent: 0},
+  {timestamp: 105, cpu_percent: 50},
+  {timestamp: 110, cpu_percent: null},
+  {timestamp: 115, cpu_percent: 100},
+], 'cpu_percent', 100, 115, 0, 100);
+assert.match(historyPath, /^M36\.0,148\.0 L220\.0,80\.0 M588\.0,12\.0$/);
 
 console.log('frontend behavior tests: ok');

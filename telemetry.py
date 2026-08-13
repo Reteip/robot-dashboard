@@ -8,6 +8,7 @@ import math
 import os
 import tempfile
 import time
+from collections import deque
 from pathlib import Path
 
 import rclpy
@@ -15,6 +16,7 @@ from geometry_msgs.msg import TransformStamped, Twist
 from nav_msgs.msg import Odometry
 from rclpy.duration import Duration
 from rclpy.node import Node
+from rcl_interfaces.msg import Log
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float32, String
 from tf2_ros import Buffer, TransformException, TransformListener
@@ -35,12 +37,20 @@ def quaternion_to_euler(x: float, y: float, z: float, w: float) -> list[float]:
     return [round(math.degrees(value), 1) for value in (roll, pitch, yaw)]
 
 
+BATTERY_CURVE_3S_M3PRO = (
+    # Calibrated for the M3 Pro's 3S pack under the normal light dashboard
+    # load. Historical samples observed 10.28 V at the practical low end and
+    # 12.65 V immediately after charge. This is an OCV estimate, not a fuel
+    # gauge: voltage sags temporarily while the robot is working.
+    (10.25, 0), (10.45, 3), (10.65, 6), (10.85, 10), (11.05, 18),
+    (11.20, 30), (11.35, 43), (11.50, 55), (11.65, 68), (11.82, 78),
+    (12.00, 86), (12.18, 92), (12.35, 96), (12.50, 99), (12.65, 100),
+)
+
+
 def battery_percent(voltage: float) -> int:
-    """Estimate a 3S lithium pack state from its resting voltage curve."""
-    curve = [
-        (9.9, 0), (10.8, 5), (11.1, 10), (11.4, 30),
-        (11.7, 55), (12.0, 75), (12.3, 90), (12.6, 100),
-    ]
+    """Estimate a calibrated M3 Pro 3S pack state from pack voltage."""
+    curve = BATTERY_CURVE_3S_M3PRO
     if voltage <= curve[0][0]:
         return 0
     if voltage >= curve[-1][0]:
@@ -52,11 +62,33 @@ def battery_percent(voltage: float) -> int:
     return 0
 
 
+class BatteryEstimator:
+    """Reject brief ADC/load spikes before deriving a voltage-only SOC."""
+
+    def __init__(self) -> None:
+        self.samples: deque[float] = deque(maxlen=5)
+        self.filtered_voltage: float | None = None
+
+    def update(self, voltage: float) -> float | None:
+        if not 8.5 <= voltage <= 13.2:
+            return self.filtered_voltage
+        self.samples.append(voltage)
+        ordered = sorted(self.samples)
+        median = ordered[len(ordered) // 2]
+        if self.filtered_voltage is None:
+            self.filtered_voltage = median
+        else:
+            # About half a second of smoothing at the 10 Hz ROS callback rate:
+            # responsive after charging, stable through short motor-load dips.
+            self.filtered_voltage += (median - self.filtered_voltage) * 0.18
+        return self.filtered_voltage
+
+
 class TelemetryNode(Node):
     def __init__(self) -> None:
         super().__init__("m3_dashboard_telemetry")
         self.data: dict[str, object] = {
-            "collector_version": 5,
+            "collector_version": 8,
             "updated": 0,
             "joints": {"available": False, "values": []},
             "end_effector": {"available": False, "frame": "arm5"},
@@ -68,7 +100,10 @@ class TelemetryNode(Node):
             "battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
             "speech": {"available": True, "text": "", "speaking": False, "started": 0},
             "mood": {"available": False, "name": "default", "sequence": 0, "received": 0},
+            "events": {"sequence": 0, "values": []},
+            "ros_graph": {"online": False, "nodes": 0, "names": [], "updated": 0},
         }
+        self.battery_estimator = BatteryEstimator()
         self.tf_buffer = Buffer(cache_time=Duration(seconds=5))
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.create_subscription(JointState, "/arm_status/arm_joint", self.on_joints, 10)
@@ -77,13 +112,47 @@ class TelemetryNode(Node):
         self.create_subscription(Float32, "/battery", self.on_battery, 10)
         self.create_subscription(String, "/tts", self.on_speech, 10)
         self.create_subscription(String, "/robot_mood", self.on_mood, 10)
+        self.create_subscription(Log, "/rosout", self.on_rosout, 50)
         self.create_timer(0.25, self.update_transform)
         # A short cache interval lets the display react promptly without coupling
         # its animation frame rate to ROS callback timing.
-        self.create_timer(0.1, self.write_cache)
+        self.create_timer(2.0, self.update_ros_graph)
+        self.create_timer(0.5, self.write_cache)
 
     def touch(self) -> None:
         self.data["updated"] = time.time()
+
+    def add_event(self, source: str, text: str, level: str = "info", now: float | None = None) -> None:
+        text = " ".join(str(text).split())[:280]
+        if not text:
+            return
+        now = time.time() if now is None else now
+        events = self.data.setdefault("events", {"sequence": 0, "values": []})
+        values = events.setdefault("values", [])
+        duplicate = next((
+            event for event in reversed(values)
+            if event.get("source") == source and event.get("text") == text
+        ), None)
+        if duplicate is not None:
+            sequence = int(events.get("sequence", 0)) + 1
+            events["sequence"] = sequence
+            duplicate["sequence"] = sequence
+            duplicate["timestamp"] = round(now, 3)
+            duplicate["count"] = int(duplicate.get("count", 1)) + 1
+            values.remove(duplicate)
+            values.append(duplicate)
+            return
+        sequence = int(events.get("sequence", 0)) + 1
+        events["sequence"] = sequence
+        values.append({
+            "sequence": sequence,
+            "timestamp": round(now, 3),
+            "source": source[:40],
+            "level": level,
+            "text": text,
+            "count": 1,
+        })
+        del values[:-30]
 
     def on_joints(self, message: JointState) -> None:
         values = []
@@ -135,6 +204,16 @@ class TelemetryNode(Node):
             "started": now,
             "speaking_until": now + duration,
         }
+        self.add_event("TTS", text, "speech", now)
+        self.touch()
+
+    def on_rosout(self, message: Log) -> None:
+        severity = int(message.level)
+        if severity < 30:
+            return
+        level = "fatal" if severity >= 50 else "error" if severity >= 40 else "warning"
+        source = str(message.name or "ROS").strip("/") or "ROS"
+        self.add_event(source, message.msg, level)
         self.touch()
 
     def on_mood(self, message: String) -> None:
@@ -155,11 +234,16 @@ class TelemetryNode(Node):
 
     def on_battery(self, message: Float32) -> None:
         voltage = round(float(message.data), 2)
+        filtered_voltage = self.battery_estimator.update(voltage)
+        if filtered_voltage is None:
+            return
         self.data["battery"] = {
             "available": True,
             "voltage": voltage,
-            "percent": battery_percent(voltage),
+            "filtered_voltage": round(filtered_voltage, 3),
+            "percent": battery_percent(filtered_voltage),
             "estimated": True,
+            "calibration": "m3pro-3s-v2",
         }
         self.touch()
 
@@ -179,6 +263,21 @@ class TelemetryNode(Node):
             "orientation_deg": quaternion_to_euler(rotation.x, rotation.y, rotation.z, rotation.w),
         }
         self.touch()
+
+    def update_ros_graph(self) -> None:
+        """Publish graph health from this existing ROS participant.
+
+        This avoids launching a new ``ros2 node list`` process for every web
+        status request, which was both slower and noticeably more CPU hungry.
+        """
+        names = sorted(
+            f"{namespace.rstrip('/')}/{name}" if namespace != "/" else f"/{name}"
+            for name, namespace in self.get_node_names_and_namespaces()
+        )
+        self.data["ros_graph"] = {
+            "online": bool(names), "nodes": len(names), "names": names,
+            "updated": time.time(),
+        }
 
     def write_cache(self) -> None:
         speech = self.data.get("speech", {})

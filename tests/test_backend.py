@@ -1,5 +1,10 @@
 import math
+import sqlite3
+import tempfile
+import threading
+import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import server
@@ -10,7 +15,17 @@ class TelemetryMathTests(unittest.TestCase):
     def test_battery_curve_endpoints_and_interpolation(self):
         self.assertEqual(telemetry.battery_percent(9.5), 0)
         self.assertEqual(telemetry.battery_percent(12.8), 100)
-        self.assertEqual(telemetry.battery_percent(11.55), 43)
+        self.assertEqual(telemetry.battery_percent(10.28), 0)
+        self.assertEqual(telemetry.battery_percent(11.50), 55)
+        self.assertEqual(telemetry.battery_percent(12.41), 97)
+
+    def test_battery_estimator_filters_spikes_without_changing_raw_range(self):
+        estimator = telemetry.BatteryEstimator()
+        self.assertEqual(12.42, estimator.update(12.42))
+        self.assertAlmostEqual(12.42, estimator.update(12.41), places=2)
+        # A one-sample 0.8 V dip is rejected by the median window.
+        self.assertAlmostEqual(12.42, estimator.update(11.62), places=2)
+        self.assertIsNone(telemetry.BatteryEstimator().update(14.0))
 
     def test_quaternion_to_euler_identity(self):
         self.assertEqual(telemetry.quaternion_to_euler(0, 0, 0, 1), [0.0, 0.0, 0.0])
@@ -57,8 +72,130 @@ class TelemetryMathTests(unittest.TestCase):
         self.assertEqual(collector.data["mood"]["name"], "tired")
         self.assertEqual(collector.data["mood"]["sequence"], 3)
 
+    def test_ros_warnings_and_tts_are_kept_as_dashboard_events(self):
+        class Collector:
+            data = {"events": {"sequence": 0, "values": []}, "speech": {}}
+
+            def touch(self):
+                self.touched = True
+
+            add_event = telemetry.TelemetryNode.add_event
+
+        collector = Collector()
+        telemetry.TelemetryNode.on_speech(collector, telemetry.String(data="Picking up the red cube"))
+        warning = telemetry.Log()
+        warning.level = 30
+        warning.name = "/planner"
+        warning.msg = "Path temporarily blocked"
+        telemetry.TelemetryNode.on_rosout(collector, warning)
+        telemetry.TelemetryNode.on_rosout(collector, warning)
+        info = telemetry.Log()
+        info.level = 20
+        info.name = "/camera"
+        info.msg = "frame received"
+        telemetry.TelemetryNode.on_rosout(collector, info)
+        events = collector.data["events"]["values"]
+        self.assertEqual([event["source"] for event in events], ["TTS", "planner"])
+        self.assertEqual(events[0]["level"], "speech")
+        self.assertEqual(events[1]["level"], "warning")
+        self.assertEqual(events[1]["count"], 2)
+
 
 class ServerParsingTests(unittest.TestCase):
+    def test_service_proxy_allows_clean_shutdown_window(self):
+        source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
+        self.assertIn("HTTPConnection(SERVICE_MANAGER_HOST, SERVICE_MANAGER_PORT, timeout=30)", source)
+
+    def test_exit_uses_service_manager_to_stop_the_owned_kiosk(self):
+        source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
+        self.assertIn('"/v1/services/kiosk/stop"', source)
+        self.assertIn("Stop the kiosk through its owner", source)
+
+    def test_ros_summary_uses_fresh_collector_graph_without_cli(self):
+        graph = {"ros_graph": {"online": True, "nodes": 4, "updated": time.time()}}
+        self.assertEqual(
+            {"online": True, "nodes": 4, "domain": "30"},
+            server.ros_summary(graph),
+        )
+        stale = {"ros_graph": {"online": True, "nodes": 4, "updated": time.time() - 30}}
+        self.assertEqual(0, server.ros_summary(stale)["nodes"])
+
+    @staticmethod
+    def history_payload(timestamp, voltage=12.1):
+        return {
+            "timestamp": timestamp,
+            "system": {
+                "cpu_percent": 10,
+                "memory": {"percent": 25},
+                "jetson_power": {"available": True, "power_w": 7.2},
+                "temperature": 48.0,
+                "tegrastats": {
+                    "available": True, "cpu_percent": 20, "gpu_percent": 30,
+                    "temperatures_c": {"cpu": 48.0, "tj": 51.0},
+                },
+            },
+            "telemetry": {"battery": {"available": True, "voltage": voltage, "percent": 75}},
+        }
+
+    def test_history_buffer_extracts_metrics_and_prunes_old_samples(self):
+        history = server.HistoryBuffer(window_seconds=10)
+        history.record(self.history_payload(100, 12.1))
+        history.record(self.history_payload(105, 12.0))
+        history.record(self.history_payload(121, 11.9))
+        result = history.snapshot()
+        self.assertEqual(len(result["samples"]), 1)
+        self.assertEqual(result["samples"][0]["battery_voltage"], 11.9)
+        self.assertEqual(result["samples"][0]["cpu_percent"], 20)
+        self.assertEqual(result["samples"][0]["gpu_percent"], 30)
+        self.assertEqual(result["samples"][0]["temperature_c"], 51.0)
+
+    def test_sqlite_history_survives_restart_and_compacts_old_rows(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            database = Path(temporary) / "telemetry.sqlite3"
+            now = int(time.time())
+            history = server.HistoryBuffer(
+                database=database,
+                raw_retention_seconds=60,
+                summary_retention_seconds=86400,
+            )
+            history.record(self.history_payload(now - 3600, 12.2))
+            history.record(self.history_payload(now, 12.0))
+
+            restarted = server.HistoryBuffer(database=database)
+            result = restarted.snapshot()
+            self.assertEqual(result["storage"], "sqlite")
+            self.assertEqual(len(result["samples"]), 1)
+            self.assertEqual(result["samples"][0]["battery_voltage"], 12.0)
+            self.assertEqual(result["last_battery"]["voltage"], 12.0)
+
+            with sqlite3.connect(database) as connection:
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM telemetry_raw").fetchone()[0], 1)
+                hourly = connection.execute(
+                    "SELECT battery_voltage, sample_count FROM telemetry_hourly"
+                ).fetchone()
+            self.assertEqual(hourly, (12.2, 1))
+
+    def test_background_sampler_records_without_status_requests(self):
+        recorded = []
+        enough_samples = threading.Event()
+
+        class FakeHistory:
+            def record(self, payload):
+                recorded.append(payload)
+                if len(recorded) >= 2:
+                    enough_samples.set()
+
+        sampler = server.MeasurementSampler(
+            interval=0.02,
+            collector=lambda: self.history_payload(int(time.time())),
+            history=FakeHistory(),
+        )
+        sampler.start()
+        self.assertTrue(enough_samples.wait(0.5))
+        sampler.stop()
+        self.assertGreaterEqual(len(recorded), 2)
+        self.assertIsNotNone(sampler.snapshot())
+
     def test_parse_tegrastats_complete_sample(self):
         sample = (
             "RAM 2140/7852MB (lfb 999x4MB) SWAP 12/3926MB "
@@ -123,7 +260,12 @@ class ServerParsingTests(unittest.TestCase):
     @mock.patch("server.shutil.disk_usage")
     def test_status_payload_is_complete(self, disk_usage, *_mocks):
         disk_usage.return_value = mock.Mock(total=1000, used=250, free=750)
-        result = server.status()
+        previous = server.SAMPLER.latest
+        with mock.patch.object(server.HISTORY, "record") as record:
+            server.SAMPLER.latest = server.collect_measurements()
+            result = server.status()
+        server.SAMPLER.latest = previous
+        record.assert_not_called()
         self.assertEqual(result["robot"]["name"], "KruitbosRos")
         self.assertTrue({"temperature", "cpu_percent", "memory", "disk_percent", "uptime_seconds", "jetson_power", "tegrastats"} <= set(result["system"]))
         self.assertTrue({"network", "ros", "telemetry", "timestamp"} <= set(result))

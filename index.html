@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#07110f">
   <title>KruitbosRos · Robot Overview</title>
-  <link rel="stylesheet" href="styles.css?v=dashboard-1.4.50">
-  <link rel="stylesheet" href="status.css?v=dashboard-1.4.50">
+  <link rel="stylesheet" href="styles.css?v=dashboard-1.5.7">
+  <link rel="stylesheet" href="status.css?v=dashboard-1.5.7">
+  <link rel="stylesheet" href="services.css?v=dashboard-1.5.7">
   <link rel="preload" as="image" href="assets/crt-button-power-awake.png?v=dashboard-1.4.50">
   <link rel="preload" as="image" href="assets/crt-button-power-sleep.png?v=dashboard-1.4.50">
   <link rel="preload" as="image" href="assets/crt-button-power-pressed.png?v=dashboard-1.4.50">
@@ -16,7 +17,7 @@
   <link rel="preload" as="image" href="assets/crt-button-status-pressed.png?v=dashboard-1.4.50">
   <link rel="preload" as="image" href="assets/crt-battery-knob.png?v=dashboard-1.4.50">
   <link rel="preload" as="image" href="assets/crt-eye-mask.png?v=dashboard-1.4.50">
-  <link rel="stylesheet" href="eyes.css?v=dashboard-1.4.54">
+  <link rel="stylesheet" href="eyes.css?v=dashboard-1.5.7">
 </head>
 <body>
   <main class="dashboard">
@@ -129,6 +130,7 @@
       <div class="metrics">
         <article class="card metric-card temperature">
           <div class="card-heading"><span>CORE TEMP</span><span class="tag">LIVE</span></div>
+          <svg class="inline-history-chart" id="temperature-chart" role="img" aria-label="Core temperature over the last 30 minutes"></svg>
           <div class="metric-value"><strong id="temperature">--</strong><span>°C</span></div>
           <div class="meter"><i id="temp-meter"></i></div>
           <p id="temp-caption">Reading thermal array…</p>
@@ -136,6 +138,7 @@
 
         <article class="card metric-card cpu-card">
           <div class="card-heading"><span>CPU LOAD</span><span id="cpu-clock">6 CORES</span></div>
+          <svg class="inline-history-chart" id="cpu-chart" role="img" aria-label="CPU load over the last 30 minutes"></svg>
           <div class="metric-value"><strong id="cpu">--</strong><span>%</span></div>
           <div class="meter"><i id="cpu-meter"></i></div>
           <div class="core-strip" aria-label="CPU core utilization">
@@ -146,19 +149,27 @@
 
         <article class="card metric-card gpu-card">
           <div class="card-heading"><span>GPU LOAD</span><span>GR3D</span></div>
+          <svg class="inline-history-chart" id="gpu-chart" role="img" aria-label="GPU load over the last 30 minutes"></svg>
           <div class="metric-value"><strong id="gpu">--</strong><span>%</span></div>
           <div class="meter"><i id="gpu-meter"></i></div>
           <p id="gpu-caption">Waiting for tegrastats…</p>
         </article>
 
-        <article class="card compact-card memory-card">
-          <div class="card-heading"><span>MEMORY</span><span id="memory-detail">-- / -- GB</span></div>
-          <div class="ring" id="memory-ring"><strong id="memory">--</strong><span>%</span></div>
-          <p id="swap-detail">SWAP — / — MB</p>
+        <article class="card messages-card">
+          <div class="card-heading"><span>ROBOT MESSAGES</span><span class="message-state" id="message-state">WAITING FOR ROS</span></div>
+          <ol class="message-list" id="message-list" aria-live="polite" aria-label="Recent TTS and important ROS messages">
+            <li class="message-empty">Waiting for TTS and ROS events…</li>
+          </ol>
+          <div class="resource-details" aria-label="Memory and storage usage">
+            <div><small>MEMORY</small><b><span id="memory">--</span>%</b><em id="memory-detail">-- / -- GB</em></div>
+            <div><small>SWAP</small><b id="swap-detail">— / — MB</b></div>
+            <div><small>STORAGE</small><b><span id="disk">--</span>%</b><em id="disk-detail">-- GB FREE</em></div>
+          </div>
         </article>
 
         <article class="card metric-card power-card">
           <div class="card-heading"><span>JETSON POWER</span><span>INA3221 · VDD_IN</span></div>
+          <svg class="inline-history-chart" id="power-chart" role="img" aria-label="Jetson input power over the last 30 minutes"></svg>
           <div class="metric-value"><strong id="jetson-power">--</strong><span>W</span></div>
           <div class="power-details">
             <div><small>INPUT</small><b id="jetson-voltage">— V</b></div>
@@ -168,15 +179,11 @@
           </div>
         </article>
 
-        <article class="card compact-card storage-card">
-          <div class="card-heading"><span>STORAGE</span><span id="disk-detail">-- GB FREE</span></div>
-          <div class="ring" id="disk-ring"><strong id="disk">--</strong><span>%</span></div>
-        </article>
       </div>
 
       <aside class="side-stack">
         <article class="card connectivity">
-          <div class="card-heading"><span>NETWORK &amp; WI-FI</span><span class="status-dot" id="connectivity-dot"></span></div>
+          <div class="card-heading"><span>NETWORK &amp; WI-FI</span><span class="connectivity-meta"><b id="uptime">00:00:00</b><i class="status-dot" id="connectivity-dot"></i></span></div>
           <dl>
             <div><dt>HOST</dt><dd id="hostname">—</dd></div>
             <div><dt>NETWORK</dt><dd><b id="network-state">CHECKING</b></dd></div>
@@ -189,15 +196,6 @@
             <div><dt>ROS GRAPH</dt><dd><b id="ros-state">CHECKING</b></dd></div>
             <div><dt>ROS NODES</dt><dd id="ros-nodes">—</dd></div>
           </dl>
-        </article>
-        <article class="card runtime">
-          <div class="card-heading"><span>MISSION TIME</span><span>UPTIME</span></div>
-          <strong id="uptime">00:00:00</strong>
-          <p>Continuous system runtime</p>
-        </article>
-        <article class="card software">
-          <div class="card-heading"><span>SOFTWARE</span><span>BUILD</span></div>
-          <p id="software">Loading version information…</p>
         </article>
       </aside>
 
@@ -236,11 +234,51 @@
 
         <article class="card telemetry-card battery-card">
           <div class="card-heading"><span>BATTERY</span><span>3S PACK · EST.</span></div>
+          <svg class="inline-history-chart" id="battery-chart" role="img" aria-label="Battery voltage over the last 30 minutes"></svg>
           <div class="battery-reading"><strong id="battery-percent">—</strong><span>%</span><b id="battery-voltage">— V</b></div>
           <div class="battery-track"><i id="battery-meter"></i></div>
           <p id="battery-caption">Waiting for /battery</p>
         </article>
       </section>
+
+      <section class="services-view" aria-label="Robot service controls">
+        <div class="services-summary">
+          <div>
+            <span class="services-kicker">ROBOT SERVICES</span>
+            <strong class="service-overall state-unknown" id="service-overall">CONNECTING</strong>
+          </div>
+          <div class="services-master-actions">
+            <button class="service-master primary" id="start-standard" type="button"><span aria-hidden="true">▶</span> START STANDARD</button>
+            <button class="service-master danger" id="stop-stack" type="button"><span aria-hidden="true">■</span> STOP ROBOT STACK</button>
+          </div>
+        </div>
+        <div class="services-columns">
+          <article class="service-panel core-services">
+            <header><h2>ROBOT CORE</h2><span id="core-count">—</span></header>
+            <div class="service-list" id="core-service-list"></div>
+          </article>
+          <article class="service-panel intelligence-services">
+            <header><h2>AI &amp; VOICE</h2><span id="intelligence-count">—</span></header>
+            <div class="service-list" id="intelligence-service-list"></div>
+          </article>
+          <div class="services-right-column">
+            <article class="service-panel mode-panel">
+              <header><h2>OPERATING MODE</h2><span>ONE AT A TIME</span></header>
+              <div class="mode-list" id="mode-service-list"></div>
+            </article>
+            <article class="service-panel system-panel">
+              <header><h2>SYSTEM</h2><span>TOUCH FOR DETAILS</span></header>
+              <div class="system-service-list" id="system-service-list"></div>
+            </article>
+          </div>
+        </div>
+        <button class="service-issue hidden" id="service-issue" type="button">
+          <span class="issue-icon" aria-hidden="true">!</span>
+          <span><strong id="service-issue-title">SERVICE ISSUE</strong><small id="service-issue-text">Open details to diagnose</small></span>
+          <b>DETAILS ›</b>
+        </button>
+      </section>
+
     </section>
 
     <nav class="touch-nav" aria-label="Dashboard sections">
@@ -258,6 +296,10 @@
       <button class="nav-button" type="button" data-view="status" aria-pressed="false">
         <span class="nav-symbol" aria-hidden="true">[|=|]</span>
         <span>ROBOT STATUS</span>
+      </button>
+      <button class="nav-button" type="button" data-view="services" aria-pressed="false">
+        <span class="nav-symbol" aria-hidden="true">[::]</span>
+        <span>SERVICES</span>
       </button>
     </nav>
 
@@ -278,6 +320,45 @@
       <button id="confirm-exit" type="button">EXIT TO DESKTOP</button>
     </div>
   </dialog>
-  <script src="app.js?v=dashboard-1.4.54"></script>
+  <dialog class="service-detail-dialog" id="service-detail-dialog" aria-labelledby="service-detail-title">
+    <div class="service-detail-shell">
+      <header class="service-detail-header">
+        <button class="detail-back" id="service-detail-back" type="button">‹ BACK</button>
+        <div><small id="service-detail-group">SERVICE</small><h2 id="service-detail-title">Service details</h2></div>
+        <span class="service-state state-unknown" id="service-detail-state">UNKNOWN</span>
+      </header>
+      <div class="service-detail-body">
+        <section class="detail-overview">
+          <p id="service-detail-description">—</p>
+          <div class="detail-facts" id="service-detail-facts"></div>
+          <div class="detail-diagnosis" id="service-detail-diagnosis"><strong>STATUS</strong><span>—</span></div>
+          <div class="detail-children"><h3>COMPONENTS / ROS HEALTH</h3><div id="service-detail-nodes"></div></div>
+        </section>
+        <section class="detail-output">
+          <div class="detail-output-heading"><h3>RECENT OUTPUT</h3><span id="service-log-path">—</span></div>
+          <pre id="service-log-output">No output recorded yet.</pre>
+          <div class="detail-log-actions">
+            <button id="service-log-pause" type="button">PAUSE OUTPUT</button>
+            <button id="service-log-copy" type="button">COPY</button>
+          </div>
+        </section>
+      </div>
+      <footer class="service-detail-actions">
+        <button class="detail-power primary" id="service-detail-power" type="button">START</button>
+        <button id="service-detail-restart" type="button">↻ RESTART</button>
+        <label class="detail-autostart"><span>START ON BOOT</span><input id="service-detail-autostart" type="checkbox"><i></i></label>
+      </footer>
+    </div>
+  </dialog>
+  <dialog class="stack-stop-dialog" id="stack-stop-dialog" aria-labelledby="stack-stop-title">
+    <div class="dialog-icon"><span aria-hidden="true">■</span></div>
+    <h2 id="stack-stop-title">Stop robot stack?</h2>
+    <p>The robot will first command zero motion, then stop manager-owned robot services. Dashboard monitoring stays available.</p>
+    <div class="dialog-actions">
+      <button id="cancel-stack-stop" type="button">CANCEL</button>
+      <button class="danger" id="confirm-stack-stop" type="button">STOP ROBOT STACK</button>
+    </div>
+  </dialog>
+  <script src="app.js?v=dashboard-1.5.7"></script>
 </body>
 </html>

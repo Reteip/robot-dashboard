@@ -28,6 +28,11 @@ class DashboardParser(HTMLParser):
 
 
 class FrontendContractTests(unittest.TestCase):
+    def test_service_controls_have_mouse_pointer_affordances(self):
+        source = (Path(__file__).resolve().parents[1] / "services.css").read_text(encoding="utf-8")
+        self.assertIn('.dashboard[data-view="services"] button:not(:disabled)', source)
+        self.assertIn('cursor:pointer', source)
+
     @classmethod
     def setUpClass(cls):
         cls.html = (ROOT / "index.html").read_text(encoding="utf-8")
@@ -44,12 +49,41 @@ class FrontendContractTests(unittest.TestCase):
         missing = sorted(referenced - set(self.parser.ids))
         self.assertEqual(missing, [], f"JavaScript references missing elements: {missing}")
 
-    def test_two_touch_views_and_two_eye_targets(self):
-        self.assertEqual(self.parser.nav_views, ["overview", "status"])
+    def test_three_touch_views_and_two_eye_targets(self):
+        self.assertEqual(self.parser.nav_views, ["overview", "status", "services"])
         self.assertEqual(self.parser.eye_sides, ["left", "right"])
         self.assertIn("power-button", self.parser.ids)
         self.assertIn("[o_o]", self.html)
         self.assertIn("[|=|]", self.html)
+
+    def test_service_detail_dialog_owns_state_color_variables(self):
+        services = (ROOT / "services.css").read_text(encoding="utf-8")
+        dialog_rule = re.search(r"\.service-detail-dialog\{([^}]+)\}", services)
+        self.assertIsNotNone(dialog_rule)
+        self.assertIn("--service-running", dialog_rule.group(1))
+        self.assertIn("--service-degraded", dialog_rule.group(1))
+
+    def test_recent_service_output_is_a_left_aligned_scrollable_terminal(self):
+        services = (ROOT / "services.css").read_text(encoding="utf-8")
+        log_rule = re.search(r"\.detail-output pre\{([^}]+)\}", services)
+        self.assertIsNotNone(log_rule)
+        self.assertIn("text-align:left", log_rule.group(1))
+        self.assertIn("overflow:auto", log_rule.group(1))
+        self.assertIn("white-space:pre-wrap", log_rule.group(1))
+
+    def test_services_view_avoids_hidden_and_unchanged_repaints(self):
+        self.assertIn("dataset.view === 'services') return", self.app)
+        self.assertIn("let lastServiceRenderSignature = ''", self.app)
+        self.assertIn("renderSignature !== lastServiceRenderSignature", self.app)
+        self.assertIn("textContent !== output", self.app)
+        self.assertIn("view === 'services' ? 30000", self.app)
+
+    def test_eyes_overview_throttles_quiet_crt_repaints(self):
+        eyes = (ROOT / "eyes.css").read_text(encoding="utf-8")
+        self.assertIn("let lastOverviewRenderAt = 0", self.app)
+        self.assertIn("now - lastOverviewRenderAt < 4000", self.app)
+        self.assertIn("return active ? 900 : 5000", self.app)
+        self.assertIn('data-eyes-idle="true"', eyes)
 
     def test_eye_pair_has_single_centering_authority(self):
         legacy = (ROOT / "styles.css").read_text(encoding="utf-8")
@@ -130,8 +164,8 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("eye-slot.is-pressed .eye", self.css)
         self.assertNotIn("personality.eyePokes", self.app)
         self.assertIn("/robot_mood", (ROOT / "telemetry.py").read_text(encoding="utf-8"))
-        self.assertIn('"collector_version": 5', (ROOT / "telemetry.py").read_text(encoding="utf-8"))
-        self.assertIn('"collector_version":5', (ROOT / "launch-dashboard.sh").read_text(encoding="utf-8"))
+        self.assertIn('"collector_version": 8', (ROOT / "telemetry.py").read_text(encoding="utf-8"))
+        self.assertIn('"collector_version":8', (ROOT / "launch-dashboard.sh").read_text(encoding="utf-8"))
         self.assertIn("commandedMood", self.app)
         self.assertIn('data-expression="tired"', self.css)
         self.assertIn('data-expression="angry"', self.css)
@@ -323,7 +357,7 @@ class FrontendContractTests(unittest.TestCase):
             self.assertGreater(changed, 0, pressed_name)
 
     def test_battery_display_keeps_last_known_value(self):
-        self.assertIn("const ASSET_VERSION = 'dashboard-1.4.54'", self.app)
+        self.assertIn("const ASSET_VERSION = 'dashboard-1.5.7'", self.app)
         self.assertIn("let lastBatteryPercent = null", self.app)
         self.assertIn("let lastBatteryVoltage = null", self.app)
         self.assertIn("Showing last battery estimate", self.app)
@@ -332,6 +366,8 @@ class FrontendContractTests(unittest.TestCase):
         self.assertNotIn("setSpriteSource('battery-knob'", self.app)
         self.assertNotIn("style.backgroundImage", self.app)
         self.assertNotIn("setBatteryKnob(battery?.available ? battery.percent : 0)", self.app)
+        self.assertIn("Last stored battery reading", self.app)
+        self.assertIn("history.last_battery", self.app)
 
     def _png_info(self, path):
         data = path.read_bytes()
@@ -342,10 +378,19 @@ class FrontendContractTests(unittest.TestCase):
         return width, height, color_type
 
     def test_cache_version_is_consistent(self):
-        version = "dashboard-1.4.54"
+        version = "dashboard-1.5.7"
         files = ["index.html", "server.py", "kiosk.py", "launch-dashboard.sh"]
         for name in files:
             self.assertIn(version, (ROOT / name).read_text(encoding="utf-8"), name)
+
+    def test_background_collector_service_is_defined(self):
+        service = (ROOT / "robot-dashboard-collector.service").read_text(encoding="utf-8")
+        runner = (ROOT / "run-background-collector.sh").read_text(encoding="utf-8")
+        self.assertIn("WantedBy=default.target", service)
+        self.assertIn("Restart=always", service)
+        self.assertIn("telemetry.py", runner)
+        self.assertIn("server.py", runner)
+        self.assertIn("SAMPLER.start()", (ROOT / "server.py").read_text(encoding="utf-8"))
 
     def test_status_is_fixed_and_complete(self):
         status_ids = {
@@ -359,6 +404,27 @@ class FrontendContractTests(unittest.TestCase):
         styles = (ROOT / "styles.css").read_text(encoding="utf-8")
         self.assertIn('.dashboard[data-view="status"] .content-grid', styles)
         self.assertRegex(styles, r'data-view="status"[^}]*overflow:hidden')
+
+    def test_live_cards_include_inline_history_charts(self):
+        chart_ids = {"battery-chart", "cpu-chart", "gpu-chart", "temperature-chart", "power-chart"}
+        self.assertFalse(chart_ids - set(self.parser.ids))
+        self.assertIn("/api/history", self.app)
+        self.assertIn("function renderHistoryChart", self.app)
+        styles = (ROOT / "styles.css").read_text(encoding="utf-8")
+        self.assertIn(".inline-history-chart", styles)
+        for chart_id in chart_ids:
+            self.assertRegex(self.html, rf'class="inline-history-chart" id="{chart_id}"')
+
+    def test_message_console_replaces_large_resource_and_software_cards(self):
+        self.assertIn("messages-card", self.html)
+        self.assertIn("message-list", self.parser.ids)
+        self.assertIn("message-state", self.parser.ids)
+        self.assertNotIn('class="card compact-card memory-card"', self.html)
+        self.assertNotIn('class="card compact-card storage-card"', self.html)
+        self.assertNotIn('class="card software"', self.html)
+        self.assertNotIn('class="card runtime"', self.html)
+        self.assertIn("resource-details", self.html)
+        self.assertIn('create_subscription(Log, "/rosout"', (ROOT / "telemetry.py").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
