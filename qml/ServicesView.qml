@@ -1,0 +1,126 @@
+import QtQuick 2.15
+import QtQuick.Controls 2.15
+import QtQuick.Layouts 1.15
+
+Item {
+    id: root
+    property var services: []
+    property color cyan: "#24b8ff"
+    property color mint: "#57db8e"
+    signal openService(var service)
+    signal openMode(string title, var serviceIds)
+    signal serviceAction(string serviceId, string action)
+    signal startStandard()
+    signal stopStack()
+
+    readonly property var coreIds: ["controller", "base", "odometry", "robot_model", "arm"]
+    readonly property var aiIds: ["mcp", "vision", "arm_intelligence", "asr", "openclaw_gateway", "openclaw_bridge"]
+    readonly property var systemIds: ["telemetry", "dashboard_api", "kiosk", "audio"]
+    readonly property var mappingIds: ["gmapping", "cartographer", "slam_toolbox", "rtabmap"]
+    readonly property var navigationIds: ["nav2", "cartographer_localization"]
+    readonly property var mappingActionIds: ["save_map", "save_pose_graph", "save_pbstream"]
+    readonly property var iconMap: ({controller:"↔", base:"◉", odometry:"⌁", robot_model:"TF", arm:"⌁", mcp:"M", vision:"◎", arm_intelligence:"IK", asr:"≈", openclaw_gateway:"OC", openclaw_bridge:"↔", telemetry:"▥", dashboard_api:"API", kiosk:"▣", audio:"♪"})
+
+    function byId(id) { for (var i = 0; i < services.length; ++i) if (services[i].id === id) return services[i]; return null }
+    function rows(ids) { var values = []; for (var i = 0; i < ids.length; ++i) { var item = byId(ids[i]); if (item) values.push(item) } return values }
+    function color(state) {
+        if (state === "running" || state === "external") return mint
+        if (state === "failed") return "#ff6978"
+        if (state === "degraded") return "#f0ae36"
+        if (state === "starting" || state === "stopping") return cyan
+        return "#8098a8"
+    }
+    function healthy(ids) { var list = rows(ids), count = 0; for (var i = 0; i < list.length; ++i) if (list[i].state === "running" || list[i].state === "external") ++count; return count + "/" + list.length + " HEALTHY" }
+    function worst(ids) {
+        var rank = {failed:7, unavailable:6, degraded:5, starting:4, stopping:4, stopped:3, external:2, running:1, unknown:0}
+        var state = "stopped", highest = -1, list = rows(ids)
+        for (var i = 0; i < list.length; ++i) { var value = rank[list[i].state] || 0; if (value > highest) { highest = value; state = list[i].state } }
+        return state
+    }
+    function modeDetail(ids) { var list = rows(ids), active = []; for (var i = 0; i < list.length; ++i) if (["running", "external", "starting", "degraded", "failed"].includes(list[i].state)) active.push(list[i].name); return active.length ? active.join(" · ") : "Not active" }
+    function actionFor(service) { return service && (service.state === "stopped" || service.state === "failed") ? "start" : "stop" }
+
+    ColumnLayout { anchors.fill: parent; spacing: 12
+        ConsolePanel { Layout.fillWidth: true; Layout.preferredHeight: 112; title: "ROBOT SERVICES"; tag: root.healthy(root.coreIds); accent: root.cyan
+            RowLayout { anchors.fill: parent; spacing: 13
+                Rectangle { Layout.preferredWidth: 145; Layout.preferredHeight: 38; radius: 8; color: "#102433"; border.color: root.color(root.worst(root.coreIds))
+                    Text { anchors.centerIn: parent; text: String(root.worst(root.coreIds)).toUpperCase(); color: root.color(root.worst(root.coreIds)); font.pixelSize: 12; font.bold: true; font.letterSpacing: 1 }
+                }
+                Text { Layout.fillWidth: true; text: "Touch a service for diagnostics · controls are live"; color: "#7195aa"; font.pixelSize: 12; elide: Text.ElideRight }
+                Button { Layout.preferredWidth: 210; Layout.preferredHeight: 46; text: "▶  START STANDARD"; onClicked: root.startStandard()
+                    contentItem: Text { text: parent.text; color: root.cyan; font.pixelSize: 12; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    background: Rectangle { radius: 9; color: "#09243a"; border.color: root.cyan }
+                }
+                Button { Layout.preferredWidth: 210; Layout.preferredHeight: 46; text: "■  STOP ROBOT STACK"; onClicked: root.stopStack()
+                    contentItem: Text { text: parent.text; color: "#ff8290"; font.pixelSize: 12; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    background: Rectangle { radius: 9; color: "#2a1720"; border.color: "#bc4a58" }
+                }
+            }
+        }
+        RowLayout { Layout.fillWidth: true; Layout.fillHeight: true; spacing: 12
+            ConsolePanel { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 620; title: "ROBOT CORE"; tag: root.healthy(root.coreIds); accent: root.cyan
+                Column { anchors.fill: parent; spacing: 7
+                    Repeater { model: root.rows(root.coreIds)
+                        delegate: ServiceRow { width: parent.width; service: modelData; stateColor: root.color(modelData.state); icon: root.iconMap[modelData.id] || "•"; onOpenRequested: root.openService(modelData); onActionRequested: root.serviceAction(modelData.id, action) }
+                    }
+                }
+            }
+            ConsolePanel { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 620; title: "AI & VOICE"; tag: root.healthy(root.aiIds); accent: "#8ac8f0"
+                Column { anchors.fill: parent; spacing: 7
+                    Repeater { model: root.rows(root.aiIds)
+                        delegate: ServiceRow { width: parent.width; service: modelData; stateColor: root.color(modelData.state); icon: root.iconMap[modelData.id] || "•"; onOpenRequested: root.openService(modelData); onActionRequested: root.serviceAction(modelData.id, action) }
+                    }
+                }
+            }
+            ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 520; spacing: 12
+                ConsolePanel { Layout.fillWidth: true; Layout.fillHeight: true; title: "OPERATING MODE"; tag: "ONE AT A TIME"; accent: "#7dbce7"
+                    Column { anchors.fill: parent; spacing: 7
+                        Repeater { model: [
+                            ["◉", "STANDARD", ["controller", "base"], "controller", "Base robot services"],
+                            ["▦", "MAPPING", root.mappingIds, "slam_toolbox", root.modeDetail(root.mappingIds)],
+                            ["➤", "NAVIGATION", root.navigationIds, "nav2", root.modeDetail(root.navigationIds)],
+                            ["◇", "ROAD NETWORK", ["road_network"], "road_network", root.modeDetail(["road_network"])]
+                        ]
+                            delegate: Rectangle { width: parent.width; height: 64; radius: 9; color: "#091c2b"; border.color: root.color(root.worst(modelData[2])); property var target: root.byId(modelData[3])
+                                MouseArea { anchors.fill: parent; z: 0; cursorShape: Qt.PointingHandCursor; onClicked: {
+                                    if (modelData[1] === "MAPPING") root.openMode("MAPPING", root.mappingIds.concat(root.mappingActionIds))
+                                    else if (modelData[1] === "NAVIGATION") root.openMode("NAVIGATION", root.navigationIds)
+                                    else if (target) root.openService(target)
+                                } }
+                                Text { x: 11; anchors.verticalCenter: parent.verticalCenter; text: modelData[0]; color: "#78c8fb"; font.pixelSize: 20; font.bold: true }
+                                Column { x: 48; width: parent.width - 165; anchors.verticalCenter: parent.verticalCenter; spacing: 4
+                                    Text { text: modelData[1]; color: "#d8edf8"; font.pixelSize: 14; font.bold: true; font.letterSpacing: 1 }
+                                    Text { text: modelData[4]; color: "#7899ae"; font.pixelSize: 10; width: parent.width; elide: Text.ElideRight }
+                                }
+                                Button { z: 1; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: 105; height: 42; enabled: target && !["starting", "stopping", "unavailable"].includes(target.state)
+                                    text: (modelData[1] === "MAPPING" || modelData[1] === "NAVIGATION") ? "SELECT" : (root.worst(modelData[2]) === "stopped" ? "START" : String(root.worst(modelData[2])).toUpperCase())
+                                    onClicked: {
+                                        if (modelData[1] === "STANDARD") root.startStandard()
+                                        else if (modelData[1] === "MAPPING") root.openMode("MAPPING", root.mappingIds.concat(root.mappingActionIds))
+                                        else if (modelData[1] === "NAVIGATION") root.openMode("NAVIGATION", root.navigationIds)
+                                        else if (target) root.serviceAction(target.id, root.worst(modelData[2]) === "stopped" ? "start" : "stop")
+                                    }
+                                    contentItem: Text { text: parent.text; color: parent.enabled ? root.color(root.worst(modelData[2])) : "#637b8a"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    background: Rectangle { radius: 7; color: "#0a2334"; border.color: parent.enabled ? root.color(root.worst(modelData[2])) : "#405464" }
+                                }
+                            }
+                        }
+                    }
+                }
+                ConsolePanel { Layout.fillWidth: true; Layout.preferredHeight: 126; title: "SYSTEM"; tag: "TOUCH FOR DETAILS"; accent: "#789fc0"
+                    Row { anchors.fill: parent; spacing: 6
+                        Repeater { model: root.rows(root.systemIds)
+                            delegate: Button { width: (parent.width - 18) / 4; height: parent.height; text: ""; onClicked: root.openService(modelData)
+                                contentItem: Column { anchors.centerIn: parent; width: parent.width - 8; spacing: 5
+                                    Text { text: modelData.name.replace(" Collector", "").replace(" Routing", ""); color: "#b9d9ea"; font.pixelSize: 10; font.bold: true; width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight }
+                                    Text { text: String(modelData.state).toUpperCase(); color: root.color(modelData.state); font.pixelSize: 9; font.bold: true; width: parent.width; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight }
+                                }
+                                background: Rectangle { radius: 7; color: "#0a2131"; border.color: "#1d4c66" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

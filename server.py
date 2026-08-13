@@ -26,6 +26,7 @@ DASHBOARD_VERSION = "dashboard-1.5.7"
 SERVICE_MANAGER_HOST = "127.0.0.1"
 SERVICE_MANAGER_PORT = 8766
 SERVICE_MANAGER_TOKEN = Path.home() / ".local/state/m3pro/services/service-token"
+EYES_KIOSK = ROOT / "qml-eyes.sh"
 HISTORY_WINDOW_SECONDS = 30 * 60
 HISTORY_SAMPLE_SECONDS = 5
 RAW_RETENTION_SECONDS = 30 * 24 * 60 * 60
@@ -35,6 +36,43 @@ HISTORY_COLUMNS = (
     "timestamp", "battery_voltage", "battery_percent", "cpu_percent",
     "gpu_percent", "memory_percent", "temperature_c", "jetson_power_w",
 )
+EYES_LOCK = threading.Lock()
+EYES_PROCESS: subprocess.Popen[str] | None = None
+
+
+def eyes_kiosk_state() -> dict[str, bool]:
+    """Return whether the GPU-only Eyes overlay is currently on screen."""
+    global EYES_PROCESS
+    with EYES_LOCK:
+        if EYES_PROCESS is not None and EYES_PROCESS.poll() is not None:
+            EYES_PROCESS = None
+        return {"active": EYES_PROCESS is not None}
+
+
+def open_eyes_kiosk() -> dict[str, bool]:
+    """Launch the fixed GPU QML Eyes overlay; no browser input is executed."""
+    global EYES_PROCESS
+    with EYES_LOCK:
+        if EYES_PROCESS is not None and EYES_PROCESS.poll() is None:
+            return {"active": True}
+        log = (ROOT / "data" / "qml-eyes.log").open("a", encoding="utf-8")
+        EYES_PROCESS = subprocess.Popen(
+            [str(EYES_KIOSK)], cwd=str(ROOT), stdout=log,
+            stderr=subprocess.STDOUT, start_new_session=True, text=True,
+        )
+        log.close()
+        return {"active": True}
+
+
+def close_eyes_kiosk() -> dict[str, bool]:
+    global EYES_PROCESS
+    with EYES_LOCK:
+        process = EYES_PROCESS
+        EYES_PROCESS = None
+    if process is not None and process.poll() is None:
+        try: os.killpg(process.pid, signal.SIGTERM)
+        except ProcessLookupError: pass
+    return {"active": False}
 
 
 class HistoryBuffer:
@@ -700,6 +738,15 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        if route == "/api/eyes/state":
+            payload = json.dumps(eyes_kiosk_state()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if route == "/api/telemetry/stream":
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -752,6 +799,14 @@ class Handler(SimpleHTTPRequestHandler):
             manager_path = manager_path.replace("/api/frontend", "/v1/frontend", 1)
             length = min(int(self.headers.get("Content-Length", "0")), 4096)
             self.proxy_service_manager("POST", manager_path, self.rfile.read(length))
+            return
+        if route in ("/api/eyes/open", "/api/eyes/close"):
+            payload = json.dumps(open_eyes_kiosk() if route.endswith("/open") else close_eyes_kiosk()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
             return
         if route == "/api/exit":
             payload = b'{"ok": true}'

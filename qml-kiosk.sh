@@ -8,4 +8,9 @@ export QT_SELECT="${QT_SELECT:-qt5}"
 # desktop, so the local 7-inch panel and the remote VNC view show the same
 # kiosk.  This dashboard intentionally keeps its QML scene lightweight.
 export QT_QUICK_BACKEND="${QT_QUICK_BACKEND:-software}"
+# The touchscreen is the robot's primary console.  Keep its X11 output awake
+# while a kiosk is active so a normal idle timeout cannot leave a black panel.
+if command -v xset >/dev/null 2>&1; then
+    xset s off -dpms || true
+fi
 exec /usr/bin/qmlscene /home/jetson/robot-dashboard/qml/Main.qml

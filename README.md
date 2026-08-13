@@ -142,16 +142,26 @@ trends, and Services with start/stop actions plus a full diagnostic-output
 dialog. It reuses the CRT frame, control sprites and screen texture from
 `assets/`.
 
-For responsive operation during robot work, its effects are native Qt Quick
-properties only: two eye shapes, static display-wide raster lines, and a subtle
-phosphor pulse. There are no shaders, filters, or per-frame script loops. When
-CPU or memory crosses the performance threshold, nonessential eye motion and
-the phosphor pulse are reduced. `measure-frontend.sh` is an optional manual
+For responsive operation during robot work, its rich CRT effects are native Qt
+Quick properties only: layered eye phosphor spill, display-wide raster lines,
+phosphor pulse, and an electron-beam sweep. There are no shaders, filters, or
+per-frame script loops. When CPU or memory crosses the performance threshold,
+nonessential eye motion and the phosphor pulse are reduced. `measure-frontend.sh` is an optional manual
 snapshot command; it is not started by the dashboard or any service.
 
 `qml-kiosk.sh` uses Qt's software scene-graph backend by default. This avoids a
 black GNOME Remote Desktop/VNC image caused by direct Qt GL rendering, while
 still keeping the local 7-inch panel and remote desktop in sync.
+
+When the QML kiosk has keyboard focus, `F1`, `F2`, and `F3` open Eyes, Robot
+Status, and Services respectively. `F2` is the quick recovery shortcut for the
+plain Status overview.
+
+The Eyes entry opens a separate GPU-rendered shader window for richer bloom,
+curvature, flicker and scanlines. The underlying Status/Services QML window
+continues using the VNC-visible software renderer. While shader Eyes is open,
+the VNC image may be black; press `F2` (or tap the physical `[|||]` control) to
+close it and return to the VNC-visible Robot Status screen.
 
 To switch from the Services API, send `{"frontend":"qml"}` or `{"frontend":"web"}` to `POST /api/frontend`. The manager stops only the visible kiosk, persists the selection in `~/.local/state/m3pro/services/frontend.json`, and starts the selected frontend. Robot services continue uninterrupted. The GNOME launcher always starts the selected frontend.
 

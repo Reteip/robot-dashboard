@@ -17,8 +17,9 @@ ApplicationWindow {
     property var services: []
     property var selectedService: ({})
     property var selectedLog: []
-    property int activePage: 0
-    property bool busy: false
+    property string selectedModeTitle: ""
+    property var selectedModeServices: []
+    property int activePage: 1
     property string eyeMood: "awake"
     property bool eyesSleeping: false
     property bool eyesButtonPressed: false
@@ -28,6 +29,12 @@ ApplicationWindow {
     property color cyan: "#24b8ff"
     property color mint: "#57db8e"
     property color panel: "#091d2e"
+
+    // Hardware/remote-desktop recovery navigation. These still reach the
+    // focused kiosk even if a remote viewer has a rendering problem.
+    Shortcut { sequence: "F1"; onActivated: app.openShaderEyes() }
+    Shortcut { sequence: "F2"; onActivated: { app.activePage = 1; app.refreshHistory() } }
+    Shortcut { sequence: "F3"; onActivated: { app.activePage = 2; app.refreshServices() } }
 
     function request(path, method, body, callback) {
         var xhr = new XMLHttpRequest()
@@ -43,20 +50,25 @@ ApplicationWindow {
         if (body !== undefined) xhr.setRequestHeader("Content-Type", "application/json")
         xhr.send(body === undefined ? null : JSON.stringify(body))
     }
+    function openShaderEyes() {
+        request("/api/eyes/open", "POST", {}, function(_, error) {
+            if (error) { notice = "Eyes renderer unavailable · " + error; activePage = 0 }
+        })
+    }
     function refresh() {
         request("/api/status", "GET", undefined, function(data, error) {
             if (error) { notice = "Dashboard API unavailable · " + error; return }
             status = data || ({})
             telemetry = status.telemetry || ({})
             var system = status.system || ({})
-            var load = Number((system.tegrastats || {}).cpu_percent || system.cpu_percent || 0)
-            var memory = Number((system.memory || {}).percent || 0)
-            busy = load > 55 || memory > 82
             eyeMood = deriveEyeMood(data || ({}))
-            notice = busy ? "PERFORMANCE MODE · reduced visual effects" : "Live robot telemetry"
+            notice = "Live robot telemetry"
         })
         if (activePage === 1 && Date.now() - lastHistoryRequest > 10000) refreshHistory()
         if (activePage === 2) refreshServices()
+        request("/api/eyes/state", "GET", undefined, function(data, error) {
+            if (!error && !data.active && activePage === 0) { activePage = 1; refreshHistory() }
+        })
     }
     function deriveEyeMood(data) {
         var telemetryData = data.telemetry || ({})
@@ -100,6 +112,20 @@ ApplicationWindow {
         })
         serviceDetail.open()
     }
+    function serviceById(id) {
+        for (var i = 0; i < services.length; ++i) if (services[i].id === id) return services[i]
+        return null
+    }
+    function openMode(title, ids) {
+        selectedModeTitle = title
+        var listed = []
+        for (var i = 0; i < ids.length; ++i) {
+            var service = serviceById(ids[i])
+            if (service) listed.push(service)
+        }
+        selectedModeServices = listed
+        modeDetail.open()
+    }
     function refreshSelectedLog() {
         if (!serviceDetail.visible || !selectedService.id) return
         request("/api/services/" + encodeURIComponent(selectedService.id) + "/logs", "GET", undefined, function(data, error) {
@@ -115,6 +141,13 @@ ApplicationWindow {
         }
         return result === undefined || result === null ? fallback : result
     }
+    function uptime(seconds) {
+        seconds = Math.max(0, Math.floor(Number(seconds) || 0))
+        var h = Math.floor(seconds / 3600)
+        var m = Math.floor(seconds % 3600 / 60)
+        var s = seconds % 60
+        return (h < 10 ? "0" : "") + h + ":" + (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s
+    }
     function serviceColor(state) {
         if (state === "running" || state === "external") return mint
         if (state === "failed") return "#ff6978"
@@ -122,7 +155,12 @@ ApplicationWindow {
         if (state === "starting" || state === "stopping") return cyan
         return "#8098a8"
     }
-    Component.onCompleted: refresh()
+    Component.onCompleted: {
+        refresh()
+        // Load the service model eagerly. This keeps Services drawable when it
+        // is selected during kiosk startup as well as after normal navigation.
+        refreshServices()
+    }
     Timer { interval: 2000; running: true; repeat: true; onTriggered: app.refresh() }
 
     Rectangle { anchors.fill: parent; color: "#06111e" }
@@ -144,7 +182,8 @@ ApplicationWindow {
             }
             Label { text: "KRUITBOSROS / ROBOTICS"; color: "#bfe8ff"; font.pixelSize: 18; font.bold: true; font.letterSpacing: 2 }
             Item { Layout.fillWidth: true }
-            Label { text: app.notice; color: app.busy ? "#f0ae36" : "#6896ae"; font.pixelSize: 14; font.bold: true }
+            Label { text: "MISSION " + app.uptime(app.value("server_uptime", 0)); color: "#82b5d2"; font.pixelSize: 14; font.bold: true; font.family: "monospace" }
+            Label { text: app.notice; color: "#6896ae"; font.pixelSize: 13; font.bold: true }
             ToolButton { text: "↻"; font.pixelSize: 27; onClicked: app.refresh()
                 contentItem: Label { text: parent.text; color: app.cyan; font.pixelSize: 27; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 background: Rectangle { color: "#0a263b"; border.color: "#237eae"; radius: 10 }
@@ -177,7 +216,7 @@ ApplicationWindow {
                     width: crtStage.width * .9135; height: crtStage.height * .704
                     clip: true
                     Image { anchors.fill: parent; source: "../assets/crt-screen-texture.png"; fillMode: Image.Stretch; smooth: true }
-                    EyesFace { anchors.fill: parent; mood: app.eyesSleeping ? "sleeping" : app.eyeMood; turnRate: Number(app.value("telemetry.motion.angular_dps", 0)); performanceMode: app.busy }
+                    EyesFace { anchors.fill: parent; mood: app.eyesSleeping ? "sleeping" : app.eyeMood; turnRate: Number(app.value("telemetry.motion.angular_dps", 0)); performanceMode: false }
                     // One raster treatment spans the entire CRT display;
                     // neither eye owns a glow, scanline, or pixel background.
                     Repeater {
@@ -186,11 +225,23 @@ ApplicationWindow {
                     }
                     Rectangle {
                         id: phosphorWash
-                        anchors.fill: parent; color: "#2c9ce2"; opacity: app.busy ? .025 : .045
+                        anchors.fill: parent; color: "#168ed6"; opacity: .14
                         SequentialAnimation on opacity {
-                            running: screen.visible && !app.busy; loops: Animation.Infinite
-                            NumberAnimation { to: .070; duration: 2600; easing.type: Easing.InOutSine }
-                            NumberAnimation { to: .045; duration: 3100; easing.type: Easing.InOutSine }
+                            running: screen.visible; loops: Animation.Infinite
+                            NumberAnimation { to: .26; duration: 1700; easing.type: Easing.InOutSine }
+                            NumberAnimation { to: .14; duration: 2200; easing.type: Easing.InOutSine }
+                        }
+                    }
+                    // A single moving electron beam makes the otherwise
+                    // static raster feel alive without a shader or filter.
+                    Rectangle {
+                        id: scanSweep
+                        width: screen.width; height: 2; x: 0; y: -height
+                        color: "#b9eaff"; opacity: .48
+                        SequentialAnimation on y {
+                            running: screen.visible; loops: Animation.Infinite
+                            NumberAnimation { from: -scanSweep.height; to: screen.height; duration: 3900; easing.type: Easing.InOutSine }
+                            PauseAnimation { duration: 1100 }
                         }
                     }
                 }
@@ -213,42 +264,14 @@ ApplicationWindow {
                 onReleased: { app.statusButtonPressed = false; app.activePage = 1; app.refreshHistory() }
             }
         }
-        Item {
-            GridLayout { anchors.fill: parent; columns: 4; columnSpacing: 16; rowSpacing: 16
-                Metric { title: "CORE TEMP"; main: Number(app.value("system.temperature", 0)).toFixed(1) + " °C"; sub: "Jetson thermal sensors · 30 min"; accent: "#f0ae36"; historySamples: app.history.samples || []; historyField: "temperature_c" }
-                Metric { title: "CPU LOAD"; main: Math.round(Number(app.value("system.tegrastats.cpu_percent", app.value("system.cpu_percent", 0)))) + " %"; sub: "Jetson CPU · 30 min"; accent: app.cyan; historySamples: app.history.samples || []; historyField: "cpu_percent" }
-                Metric { title: "NETWORK"; main: app.value("network.wifi.connected", false) ? "CONNECTED" : "OFFLINE"; sub: app.value("network.wifi.ssid", "—"); accent: app.mint }
-                Metric { title: "MISSION TIME"; main: app.value("server_uptime", 0) + " s"; sub: "Continuous system runtime"; accent: app.mint }
-                Metric { title: "GPU LOAD"; main: Math.round(Number(app.value("system.tegrastats.gpu_percent", 0))) + " %"; sub: "Jetson GPU · GR3D · 30 min"; accent: "#bc7aff"; historySamples: app.history.samples || []; historyField: "gpu_percent" }
-                Metric { title: "JETSON POWER"; main: app.value("system.jetson_power.available", false) ? Number(app.value("system.jetson_power.power_w", 0)).toFixed(1) + " W" : "—"; sub: "INA3221 · VDD_IN · 30 min"; accent: "#f1cf47"; historySamples: app.history.samples || []; historyField: "jetson_power_w" }
-                Metric { Layout.columnSpan: 1; title: "ROBOT STATUS"; main: app.value("telemetry.speech.text", "Ready"); sub: "TTS · ROS messages"; accent: app.mint }
-                Metric { title: "BATTERY"; main: app.value("telemetry.battery.available", false) ? Math.round(Number(app.value("telemetry.battery.percent", 0))) + " %" : "—"; sub: app.value("telemetry.battery.available", false) ? Number(app.value("telemetry.battery.voltage", 0)).toFixed(2) + " V · 30 min" : "Waiting for battery"; accent: app.cyan; historySamples: app.history.samples || []; historyField: "battery_voltage" }
-            }
-        }
-        Item {
-            ColumnLayout { anchors.fill: parent; spacing: 12
-                RowLayout { Layout.fillWidth: true
-                    Label { text: "ROBOT SERVICES"; color: "#d8effc"; font.pixelSize: 26; font.bold: true; font.letterSpacing: 3 }
-                    Item { Layout.fillWidth: true }
-                    Button { text: "START STANDARD"; onClicked: app.request("/api/service-profiles/standard/start", "POST", {}, function(){ app.refreshServices() }) }
-                    Button { text: "STOP ROBOT STACK"; onClicked: app.request("/api/service-stack/stop", "POST", {confirm:true}, function(){ app.refreshServices() }) }
-                }
-                GridView { Layout.fillWidth: true; Layout.fillHeight: true; cellWidth: width / 3; cellHeight: 118; model: app.services
-                    delegate: Rectangle { width: GridView.view.cellWidth - 12; height: GridView.view.cellHeight - 12; color: "#091d2e"; border.color: app.serviceColor(modelData.state); radius: 13
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: app.openService(modelData) }
-                        Column { anchors.fill: parent; anchors.margins: 16; spacing: 7
-                            Label { text: modelData.name; color: "#d9effc"; font.pixelSize: 18; font.bold: true; width: parent.width; elide: Text.ElideRight }
-                            Label { text: String(modelData.state).toUpperCase() + " · " + modelData.diagnosis; color: app.serviceColor(modelData.state); font.pixelSize: 13; width: parent.width; elide: Text.ElideRight }
-                        }
-                        Button { anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.rightMargin: 14; anchors.bottomMargin: 12; width: 122; height: 37
-                            text: (modelData.state === "stopped" || modelData.state === "failed") ? "▶ START" : "■ STOP"
-                            onClicked: app.serviceAction(modelData.id, (modelData.state === "stopped" || modelData.state === "failed") ? "start" : "stop")
-                            contentItem: Label { text: parent.text; color: app.cyan; font.pixelSize: 13; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                            background: Rectangle { color: "#08253a"; border.color: app.cyan; radius: 8 }
-                        }
-                    }
-                }
-            }
+        StatusView { status: app.status; history: app.history; cyan: app.cyan; mint: app.mint }
+        ServicesView {
+            services: app.services; cyan: app.cyan; mint: app.mint
+            onOpenService: app.openService(service)
+            onOpenMode: app.openMode(title, serviceIds)
+            onServiceAction: app.serviceAction(serviceId, action)
+            onStartStandard: app.request("/api/service-profiles/standard/start", "POST", {}, function(){ app.refreshServices() })
+            onStopStack: app.request("/api/service-stack/stop", "POST", {confirm:true}, function(){ app.refreshServices() })
         }
     }
     footer: Rectangle {
@@ -257,9 +280,49 @@ ApplicationWindow {
         RowLayout { anchors.fill: parent; anchors.leftMargin: 28; anchors.rightMargin: 28; spacing: 16
             Repeater { model: ["[o_o]  EYES", "[|=|]  ROBOT STATUS", "[::]  SERVICES"]
                 Button { Layout.fillWidth: true; Layout.preferredHeight: 56; text: modelData; checkable: true; checked: app.activePage === index
-                    onClicked: { app.activePage = index; if (index === 1) app.refreshHistory(); if (index === 2) app.refreshServices() }
+                    onClicked: { if (index === 0) app.openShaderEyes(); else { app.activePage = index; if (index === 1) app.refreshHistory(); if (index === 2) app.refreshServices() } }
                     contentItem: Label { text: parent.text; color: parent.checked ? "#e7f7ff" : "#79b6dc"; font.pixelSize: 16; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                     background: Rectangle { color: parent.checked ? "#087fca" : "#09233a"; border.color: parent.checked ? "#37b9ff" : "#275573"; radius: 12 }
+                }
+            }
+        }
+    }
+    Dialog {
+        id: modeDetail
+        modal: true; focus: true
+        width: Math.min(app.width - 160, 1140); height: Math.min(app.height - 170, 760)
+        anchors.centerIn: Overlay.overlay
+        padding: 22
+        background: Rectangle { color: "#071827"; border.color: "#2b79a8"; border.width: 2; radius: 18 }
+        header: Rectangle { height: 82; color: "#0a2032"; radius: 18
+            RowLayout { anchors.fill: parent; anchors.leftMargin: 26; anchors.rightMargin: 18
+                Column { Layout.fillWidth: true
+                    Label { text: app.selectedModeTitle + " OPTIONS"; color: "#e0f4ff"; font.pixelSize: 27; font.bold: true }
+                    Label { text: "Choose one operating mode, or run a map-save action"; color: "#83abc3"; font.pixelSize: 13 }
+                }
+                Button { text: "×"; width: 54; height: 50; onClicked: modeDetail.close()
+                    contentItem: Label { text: parent.text; color: "#b7d9ef"; font.pixelSize: 30; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    background: Rectangle { color: "#102d42"; border.color: "#377397"; radius: 10 }
+                }
+            }
+        }
+        contentItem: GridLayout { columns: 2; columnSpacing: 14; rowSpacing: 14
+            Repeater { model: app.selectedModeServices
+                delegate: Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 104; radius: 10; color: "#091d2e"; border.color: app.serviceColor(modelData.state)
+                    MouseArea { anchors.fill: parent; z: 0; cursorShape: Qt.PointingHandCursor; onClicked: { modeDetail.close(); app.openService(modelData) } }
+                    Column { anchors.left: parent.left; anchors.right: actionButton.left; anchors.leftMargin: 16; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 7
+                        Text { text: modelData.name; color: "#def2ff"; font.pixelSize: 16; font.bold: true; width: parent.width; elide: Text.ElideRight }
+                        Text { text: modelData.description || modelData.diagnosis || ""; color: "#7fa4b9"; font.pixelSize: 11; width: parent.width; elide: Text.ElideRight }
+                        Text { text: String(modelData.state).toUpperCase() + "  ·  " + (modelData.diagnosis || ""); color: app.serviceColor(modelData.state); font.pixelSize: 10; font.bold: true; width: parent.width; elide: Text.ElideRight }
+                    }
+                    Button { id: actionButton; anchors.right: parent.right; anchors.rightMargin: 13; anchors.verticalCenter: parent.verticalCenter; width: 112; height: 48
+                        enabled: !["starting", "stopping", "unavailable"].includes(modelData.state)
+                        property bool canStart: modelData.state === "stopped" || modelData.state === "failed"
+                        text: modelData.group === "mapping_action" ? "▶ RUN" : (canStart ? "▶ START" : "■ STOP")
+                        onClicked: { app.serviceAction(modelData.id, canStart ? "start" : "stop"); modeDetail.close() }
+                        contentItem: Text { text: parent.text; color: parent.enabled ? app.serviceColor(modelData.state) : "#607786"; font.pixelSize: 11; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        background: Rectangle { radius: 8; color: "#0a2335"; border.color: parent.enabled ? app.serviceColor(modelData.state) : "#405464" }
+                    }
                 }
             }
         }
@@ -298,6 +361,17 @@ ApplicationWindow {
                             Text { text: modelData[0]; color: "#739bb5"; font.pixelSize: 11; font.bold: true }
                             Text { text: modelData[1]; color: "#d5edfb"; font.pixelSize: 14; width: parent.width; elide: Text.ElideMiddle }
                         }
+                    }
+                }
+            }
+            GridLayout { visible: (app.selectedService.children || []).length > 0; Layout.fillWidth: true; columns: Math.min(3, Math.max(1, (app.selectedService.children || []).length)); columnSpacing: 10; rowSpacing: 10
+                Repeater { model: app.selectedService.children || []
+                    delegate: Button { Layout.fillWidth: true; Layout.preferredHeight: 52
+                        property var child: app.serviceById(modelData)
+                        text: child ? (child.name + "  ·  " + String(child.state).toUpperCase()) : modelData
+                        onClicked: { if (child) app.openService(child) }
+                        contentItem: Text { text: parent.text; color: child ? app.serviceColor(child.state) : "#7d9daf"; font.pixelSize: 11; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
+                        background: Rectangle { radius: 8; color: "#0a2234"; border.color: child ? app.serviceColor(child.state) : "#27516a" }
                     }
                 }
             }

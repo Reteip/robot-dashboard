@@ -7,6 +7,7 @@ Item {
     property bool performanceMode: false
     property real gazeOffset: 0
     property real scaleVariation: 1.0
+    property real phosphorLevel: performanceMode ? .10 : .30
     property bool blinking: false
     property bool sleeping: mood === "sleeping"
     property real eyeHeight: ((blinking || sleeping) ? height * .055
@@ -35,6 +36,37 @@ Item {
     }
     onTurnRateChanged: updateGaze()
     onMoodChanged: { if (mood === "command" || mood === "speaking") blink() }
+
+    // These are deliberately native layered auras instead of blurred effects:
+    // Qt's software backend keeps them visible in GNOME Remote Desktop/VNC.
+    Rectangle {
+        width: face.width * .50; height: face.height * .74
+        x: face.width * .07 + face.gazeOffset; y: face.height * .13
+        radius: height * .39; color: "#075c9b"; opacity: face.phosphorLevel * .43
+        Behavior on opacity { NumberAnimation { duration: 700 } }
+        Behavior on x { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+    }
+    Rectangle {
+        width: face.width * .50; height: face.height * .74
+        x: face.width * .43 + face.gazeOffset; y: face.height * .13
+        radius: height * .39; color: "#075c9b"; opacity: face.phosphorLevel * .43
+        Behavior on opacity { NumberAnimation { duration: 700 } }
+        Behavior on x { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+    }
+    Rectangle {
+        width: face.width * .40; height: face.height * .59
+        x: face.width * .125 + face.gazeOffset; y: face.height * .205
+        radius: height * .40; color: "#169fe8"; opacity: face.phosphorLevel * .62
+        Behavior on opacity { NumberAnimation { duration: 650 } }
+        Behavior on x { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+    }
+    Rectangle {
+        width: face.width * .40; height: face.height * .59
+        x: face.width * .475 + face.gazeOffset; y: face.height * .205
+        radius: height * .40; color: "#169fe8"; opacity: face.phosphorLevel * .62
+        Behavior on opacity { NumberAnimation { duration: 650 } }
+        Behavior on x { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
+    }
 
     Rectangle {
         id: leftEye
@@ -65,4 +97,9 @@ Item {
     Timer { id: blinkClose; interval: 130; onTriggered: { face.blinking = false } }
     Timer { id: returnHome; interval: 950; onTriggered: { if (Math.abs(face.turnRate) <= .1) face.gazeOffset = 0 } }
     Timer { id: sizeReset; interval: performanceMode ? 1250 : 850; onTriggered: face.scaleVariation = 1.0 }
+    SequentialAnimation on phosphorLevel {
+        running: face.visible && !face.performanceMode && !face.sleeping; loops: Animation.Infinite
+        NumberAnimation { to: face.mood === "speaking" ? .68 : .52; duration: 1400; easing.type: Easing.InOutSine }
+        NumberAnimation { to: .30; duration: 1900; easing.type: Easing.InOutSine }
+    }
 }

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import signal
+import subprocess
 
 import gi
 
@@ -75,6 +76,13 @@ class DashboardWindow(Gtk.Window):
 
 def main() -> None:
     signal.signal(signal.SIGINT, signal.SIG_DFL)
+    # This is the primary robot console, not a desktop that should blank while
+    # telemetry or safety controls are in view.  The command is X11-scoped and
+    # harmless when no display is available.
+    try:
+        subprocess.run(["xset", "s", "off", "-dpms"], timeout=2, check=False)
+    except OSError:
+        pass
     window = DashboardWindow()
     window.show_all()
     window.fullscreen()

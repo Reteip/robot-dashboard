@@ -39,11 +39,53 @@ class FrontendContractTests(unittest.TestCase):
         self.assertTrue((ROOT / "qml" / "EyesFace.qml").is_file())
         self.assertNotIn("ShaderEffect", (ROOT / "qml" / "EyesFace.qml").read_text(encoding="utf-8"))
         self.assertIn("phosphorWash", qml)
+        self.assertIn("scanSweep", qml)
+        self.assertIn('sequence: "F2"', qml)
+        self.assertIn('request("/api/eyes/open"', qml)
+        self.assertTrue((ROOT / "qml" / "ShaderEyes.qml").is_file())
+        self.assertIn("expressionHeight", (ROOT / "qml" / "ShaderEyes.qml").read_text(encoding="utf-8"))
         self.assertIn("model: 74", qml)
         self.assertIn("/api/services", qml)
         self.assertIn("/api/exit", qml)
-        self.assertIn("PERFORMANCE MODE", qml)
+        self.assertIn("Live robot telemetry", qml)
         self.assertNotIn("ShaderEffect", qml)
+
+    def test_qml_status_and_services_reserve_space_for_live_controls(self):
+        status = (ROOT / "qml" / "StatusView.qml").read_text(encoding="utf-8")
+        services = (ROOT / "qml" / "ServicesView.qml").read_text(encoding="utf-8")
+        self.assertIn('anchors.right: parent.right', status)
+        self.assertIn('root.number("telemetry.battery.voltage", 0).toFixed(2) + " V"', status)
+        self.assertIn('Layout.preferredHeight: 112', services)
+        self.assertIn('Layout.preferredWidth: 210', services)
+
+    def test_qml_services_expose_all_mode_choices_and_composite_children(self):
+        services = (ROOT / "qml" / "ServicesView.qml").read_text(encoding="utf-8")
+        main = (ROOT / "qml" / "Main.qml").read_text(encoding="utf-8")
+        self.assertIn('mappingActionIds: ["save_map", "save_pose_graph", "save_pbstream"]', services)
+        self.assertIn('root.openMode("MAPPING"', services)
+        self.assertIn('root.openMode("NAVIGATION"', services)
+        self.assertIn("id: modeDetail", main)
+        self.assertIn("app.selectedService.children", main)
+        self.assertIn("function serviceById", main)
+
+    def test_qml_status_has_lightweight_telemetry_driven_m3pro_twin(self):
+        status = (ROOT / "qml" / "StatusView.qml").read_text(encoding="utf-8")
+        twin = (ROOT / "qml" / "DigitalTwin.qml").read_text(encoding="utf-8")
+        self.assertIn('Layout.columnSpan: 3; Layout.rowSpan: 2', status)
+        self.assertIn("DigitalTwin", status)
+        self.assertIn('jointValues: root.value("telemetry.joints.values"', status)
+        self.assertIn('endEffector: root.value("telemetry.end_effector"', status)
+        self.assertIn('motion: root.value("telemetry.motion"', status)
+        self.assertIn("m3pro.urdf", twin)
+        self.assertIn("four-wheel base", twin)
+        self.assertNotIn("ShaderEffect", twin)
+
+    def test_qml_cpu_panel_keeps_resource_metrics_with_the_cpu_readout(self):
+        status = (ROOT / "qml" / "StatusView.qml").read_text(encoding="utf-8")
+        self.assertIn('"system.memory.percent"', status)
+        self.assertIn('"system.tegrastats.swap.used_mb"', status)
+        self.assertIn('"system.disk_percent"', status)
+        self.assertIn('"system.disk_free_gb"', status)
 
     def test_service_controls_have_mouse_pointer_affordances(self):
         source = (Path(__file__).resolve().parents[1] / "services.css").read_text(encoding="utf-8")
