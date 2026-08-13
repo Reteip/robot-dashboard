@@ -26,12 +26,37 @@ ROOT = Path(__file__).resolve().parent
 STATE_DIR = Path(os.environ.get("M3_SERVICE_STATE", Path.home() / ".local/state/m3pro/services"))
 AUTOSTART_FILE = STATE_DIR / "autostart.json"
 TOKEN_FILE = STATE_DIR / "service-token"
+FRONTEND_FILE = STATE_DIR / "frontend.json"
 ROS_ENV = "/home/jetson/M3Pro_ws/startup/ros-env.sh"
 ROS_PREFIX = (
     f"source {ROS_ENV}; export ROS_DOMAIN_ID=${{ROS_DOMAIN_ID:-30}}; "
     "export MACHINE=${MACHINE:-OrinNano}; "
 )
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def selected_frontend() -> str:
+    """Return the persisted display frontend; WebKit is always the safe default."""
+    try:
+        frontend = json.loads(FRONTEND_FILE.read_text(encoding="utf-8")).get("frontend")
+        return frontend if frontend in {"web", "qml"} else "web"
+    except (OSError, ValueError, json.JSONDecodeError, AttributeError):
+        return "web"
+
+
+def kiosk_definition(frontend: str | None = None) -> "ServiceDefinition":
+    frontend = frontend or selected_frontend()
+    if frontend == "qml":
+        return ServiceDefinition(
+            "kiosk", "Kiosk Display", "system", "Fullscreen Qt/QML dashboard",
+            f"exec {ROOT}/qml-kiosk.sh", "qmlscene .*/robot-dashboard/qml/Main.qml",
+            detail={"display": "DP-1 · 1920×1080", "session": "Local X11 touchscreen", "frontend": "Qt/QML"},
+        )
+    return ServiceDefinition(
+        "kiosk", "Kiosk Display", "system", "Fullscreen GTK WebKit dashboard",
+        f"export DISPLAY=${{DISPLAY:-:0}}; export XAUTHORITY=${{XAUTHORITY:-/run/user/1000/gdm/Xauthority}}; exec /usr/bin/python3 {ROOT}/kiosk.py",
+        "python3 .*/robot-dashboard/kiosk.py", (), detail={"display": "DP-1 · 1920×1080", "session": "Local X11 touchscreen", "frontend": "WebKit"},
+    )
 
 
 @dataclass(frozen=True)
@@ -201,7 +226,7 @@ def service_catalog() -> dict[str, ServiceDefinition]:
         ServiceDefinition("openclaw_bridge", "OpenClaw Bridge", "intelligence", "ROS commands, replies and TTS bridge", ROS_PREFIX + "exec ros2 run multi_brains_pre openclaw_bridge --ros-args --params-file /home/jetson/M3Pro_ws/install/m3pro_bringup/share/m3pro_bringup/config/common.yaml", "ros2 run multi_brains_pre openclaw_bridge", ("/openclaw_bridge",), ("openclaw_gateway", "mcp"), detail={"topics": "/tts", "node": "/openclaw_bridge"}),
         ServiceDefinition("telemetry", "Telemetry Collector", "system", "ROS and Jetson telemetry persisted to SQLite", ROS_PREFIX + f"exec /usr/bin/python3 {ROOT}/telemetry.py", "python3 .*/robot-dashboard/telemetry.py", ("/m3_dashboard_telemetry",), detail={"storage": "SQLite", "database": str(ROOT / "data/telemetry.sqlite3")}, health_file="/tmp/m3-dashboard-telemetry.json", health_max_age=15),
         ServiceDefinition("dashboard_api", "Dashboard API", "system", "Local dashboard web and telemetry API", f"exec /usr/bin/python3 {ROOT}/server.py", "python3 .*/robot-dashboard/server.py", detail={"endpoint": "127.0.0.1:8765"}),
-        ServiceDefinition("kiosk", "Kiosk Display", "system", "Fullscreen GTK WebKit dashboard", f"export DISPLAY=${{DISPLAY:-:0}}; export XAUTHORITY=${{XAUTHORITY:-/run/user/1000/gdm/Xauthority}}; exec /usr/bin/python3 {ROOT}/kiosk.py", "python3 .*/robot-dashboard/kiosk.py", (), detail={"display": "DP-1 · 1920×1080", "session": "Local X11 touchscreen"}),
+        kiosk_definition(),
         ServiceDefinition("audio", "Audio Routing", "system", "USB C-Media microphone and speaker defaults", "pactl set-default-sink alsa_output.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.analog-stereo || true; pactl set-default-source alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback || true; exec sleep infinity", "m3pro-audio-routing", detail={"input": "USB C-Media microphone", "output": "USB C-Media speaker"}),
         ServiceDefinition("gmapping", "GMapping", "mapping", "2D particle-filter mapping", ROS_PREFIX + "exec ros2 launch slam_gmapping slam_gmapping.launch.py", "ros2 launch slam_gmapping slam_gmapping.launch.py", ("/slam_gmapping",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "gmapping"), True, {"output": "raster map"}),
         ServiceDefinition("cartographer", "Cartographer", "mapping", "2D graph-based mapping", ROS_PREFIX + "exec ros2 launch slam_mapping cartographer.launch.py", "ros2 launch slam_mapping cartographer.launch.py", ("/cartographer_node",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "cartographer"), True, {"output": "raster map · pbstream"}),
@@ -249,6 +274,41 @@ class ServiceManager:
         self.processes: dict[str, subprocess.Popen[str]] = {}
         self.failures: dict[str, int] = {}
         self.autostart = self._load_autostart()
+
+    def frontend(self) -> dict[str, str]:
+        selected = selected_frontend()
+        return {"selected": selected, "active": CATALOG["kiosk"].detail.get("frontend", "WebKit"), "fallback": "web"}
+
+    def set_frontend(self, frontend: str) -> dict[str, str]:
+        if frontend not in {"web", "qml"}:
+            raise ValueError("Frontend must be 'web' or 'qml'")
+        with self.lock:
+            was_running = self.status("kiosk", set())["state"] not in ("stopped", "failed")
+            if was_running:
+                self.stop("kiosk")
+            FRONTEND_FILE.parent.mkdir(parents=True, exist_ok=True)
+            FRONTEND_FILE.write_text(json.dumps({"frontend": frontend}) + "\n", encoding="utf-8")
+            CATALOG["kiosk"] = kiosk_definition(frontend)
+            if was_running:
+                self.start("kiosk")
+                if frontend == "qml":
+                    # qmlscene can fail after Popen succeeds (for example a
+                    # missing display module).  Keep WebKit as a genuine
+                    # recovery path rather than leaving the touchscreen blank.
+                    threading.Thread(target=self._recover_qml_kiosk, daemon=True).start()
+            return self.frontend()
+
+    def _recover_qml_kiosk(self) -> None:
+        """Fall back to WebKit when a freshly selected QML kiosk exits."""
+        time.sleep(3)
+        with self.lock:
+            if selected_frontend() != "qml":
+                return
+            if self.status("kiosk", set())["state"] not in ("stopped", "failed"):
+                return
+            FRONTEND_FILE.write_text(json.dumps({"frontend": "web"}) + "\n", encoding="utf-8")
+            CATALOG["kiosk"] = kiosk_definition("web")
+            self.start("kiosk")
 
     def _load_autostart(self) -> set[str]:
         try:
@@ -590,6 +650,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = [unquote(value) for value in self.path.split("?", 1)[0].strip("/").split("/") if value]
         try:
             if parts == ["v1", "services"]: return self._json(200, MANAGER.snapshot())
+            if parts == ["v1", "frontend"]: return self._json(200, MANAGER.frontend())
             if len(parts) == 3 and parts[:2] == ["v1", "services"]: return self._json(200, MANAGER.status(parts[2]))
             if len(parts) == 4 and parts[:2] == ["v1", "services"] and parts[3] == "logs": return self._json(200, {"lines": MANAGER.tail(parts[2])})
             self._json(404, {"error": "Not found"})
@@ -606,6 +667,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, MANAGER.action(parts[2], parts[3]))
             if len(parts) == 4 and parts[:2] == ["v1", "services"] and parts[3] == "autostart":
                 return self._json(200, MANAGER.set_autostart(parts[2], bool(body.get("enabled"))))
+            if parts == ["v1", "frontend"]: return self._json(200, MANAGER.set_frontend(str(body.get("frontend", ""))))
             if parts == ["v1", "profiles", "standard", "start"]: return self._json(200, MANAGER.start_profile("standard"))
             if parts == ["v1", "stack", "stop"] and body.get("confirm") is True: return self._json(200, MANAGER.stop_stack())
             self._json(404, {"error": "Not found"})

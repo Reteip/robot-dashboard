@@ -670,6 +670,9 @@ class Handler(SimpleHTTPRequestHandler):
             manager_path = "/v1/services" + route.removeprefix("/api/services")
             self.proxy_service_manager("GET", manager_path)
             return
+        if route == "/api/frontend":
+            self.proxy_service_manager("GET", "/v1/frontend")
+            return
         if route == "/api/status":
             payload = json.dumps(status()).encode("utf-8")
             self.send_response(200)
@@ -739,13 +742,14 @@ class Handler(SimpleHTTPRequestHandler):
         if origin and not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost)(?::\d+)?", origin):
             self.send_error(403, "Cross-origin control request rejected")
             return
-        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route == "/api/service-stack/stop":
+        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route in ("/api/service-stack/stop", "/api/frontend"):
             if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
                 self.send_error(415, "Service controls require application/json")
                 return
             manager_path = route.replace("/api/services", "/v1/services", 1)
             manager_path = manager_path.replace("/api/service-profiles", "/v1/profiles", 1)
             manager_path = manager_path.replace("/api/service-stack", "/v1/stack", 1)
+            manager_path = manager_path.replace("/api/frontend", "/v1/frontend", 1)
             length = min(int(self.headers.get("Content-Length", "0")), 4096)
             self.proxy_service_manager("POST", manager_path, self.rfile.read(length))
             return

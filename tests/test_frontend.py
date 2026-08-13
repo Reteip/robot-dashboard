@@ -28,6 +28,23 @@ class DashboardParser(HTMLParser):
 
 
 class FrontendContractTests(unittest.TestCase):
+    def test_qml_frontend_has_lightweight_crt_and_service_controls(self):
+        qml = (ROOT / "qml" / "Main.qml").read_text(encoding="utf-8")
+        self.assertIn('source: "../assets/crt-reference-overlay.png"', qml)
+        self.assertIn("app.activePage !== 0", qml)
+        self.assertIn('request("/api/history"', qml)
+        self.assertTrue((ROOT / "qml" / "HistoryChart.qml").is_file())
+        self.assertIn("RECENT OUTPUT", qml)
+        self.assertIn("function openService", qml)
+        self.assertTrue((ROOT / "qml" / "EyesFace.qml").is_file())
+        self.assertNotIn("ShaderEffect", (ROOT / "qml" / "EyesFace.qml").read_text(encoding="utf-8"))
+        self.assertIn("phosphorWash", qml)
+        self.assertIn("model: 74", qml)
+        self.assertIn("/api/services", qml)
+        self.assertIn("/api/exit", qml)
+        self.assertIn("PERFORMANCE MODE", qml)
+        self.assertNotIn("ShaderEffect", qml)
+
     def test_service_controls_have_mouse_pointer_affordances(self):
         source = (Path(__file__).resolve().parents[1] / "services.css").read_text(encoding="utf-8")
         self.assertIn('.dashboard[data-view="services"] button:not(:disabled)', source)

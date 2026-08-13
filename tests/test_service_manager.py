@@ -1,3 +1,4 @@
+import json
 import tempfile
 import time
 import unittest
@@ -8,6 +9,35 @@ import service_manager
 
 
 class ServiceCatalogTests(unittest.TestCase):
+    def test_frontend_selector_persists_qml_and_keeps_webkit_as_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            with mock.patch.object(service_manager, "FRONTEND_FILE", state / "frontend.json"), \
+                 mock.patch.object(service_manager, "CATALOG", dict(service_manager.CATALOG)):
+                manager = service_manager.ServiceManager(state)
+                self.assertEqual("web", manager.frontend()["selected"])
+                with mock.patch.object(manager, "status", return_value={"state": "stopped"}):
+                    result = manager.set_frontend("qml")
+                self.assertEqual("qml", result["selected"])
+                self.assertEqual("Qt/QML", service_manager.CATALOG["kiosk"].detail["frontend"])
+                self.assertEqual("qml", json.loads((state / "frontend.json").read_text())["frontend"])
+
+    def test_qml_recovery_switches_to_webkit_only_after_a_failed_kiosk(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            frontend_file = state / "frontend.json"
+            frontend_file.write_text('{"frontend": "qml"}\n')
+            with mock.patch.object(service_manager, "FRONTEND_FILE", frontend_file), \
+                 mock.patch.object(service_manager, "CATALOG", dict(service_manager.CATALOG)), \
+                 mock.patch("service_manager.time.sleep"), \
+                 mock.patch.object(service_manager.ServiceManager, "status", return_value={"state": "failed"}), \
+                 mock.patch.object(service_manager.ServiceManager, "start") as start:
+                manager = service_manager.ServiceManager(state)
+                manager._recover_qml_kiosk()
+                self.assertEqual("web", json.loads(frontend_file.read_text())["frontend"])
+                self.assertEqual("WebKit", service_manager.CATALOG["kiosk"].detail["frontend"])
+                start.assert_called_once_with("kiosk")
+
     def test_catalog_covers_startup_and_documented_modes(self):
         required = {
             "controller", "base", "odometry", "robot_model", "arm",

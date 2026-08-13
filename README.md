@@ -126,3 +126,40 @@ git push -u origin main
 ```
 
 Choose and add a license before making the repository public.
+# Dashboard frontends
+
+The dashboard backend is shared by two kiosk frontends:
+
+- `web` — the established GTK/WebKit touchscreen dashboard (default and recovery frontend).
+- `qml` — the native Qt Quick/QML touchscreen dashboard, designed for lower visual overhead during camera, vision and arm workloads.
+
+Both use the same telemetry collector, SQLite history, local dashboard API and robot service manager. Only one kiosk frontend runs at a time.
+
+The QML frontend is in `qml/` and is launched by `qml-kiosk.sh`. It preserves
+the three-screen touchscreen flow: a full-frame Eyes CRT display, Robot Status
+with the same live system/battery/power information and SQLite-backed 30-minute
+trends, and Services with start/stop actions plus a full diagnostic-output
+dialog. It reuses the CRT frame, control sprites and screen texture from
+`assets/`.
+
+For responsive operation during robot work, its effects are native Qt Quick
+properties only: two eye shapes, static display-wide raster lines, and a subtle
+phosphor pulse. There are no shaders, filters, or per-frame script loops. When
+CPU or memory crosses the performance threshold, nonessential eye motion and
+the phosphor pulse are reduced. `measure-frontend.sh` is an optional manual
+snapshot command; it is not started by the dashboard or any service.
+
+To switch from the Services API, send `{"frontend":"qml"}` or `{"frontend":"web"}` to `POST /api/frontend`. The manager stops only the visible kiosk, persists the selection in `~/.local/state/m3pro/services/frontend.json`, and starts the selected frontend. Robot services continue uninterrupted. The GNOME launcher always starts the selected frontend.
+
+WebKit rollback is always available:
+
+```bash
+curl -X POST http://127.0.0.1:8765/api/frontend \
+  -H 'Content-Type: application/json' --data '{"frontend":"web"}'
+```
+
+The Qt frontend requires the Ubuntu package `qmlscene` in addition to the installed QML modules:
+
+```bash
+sudo apt-get install qmlscene
+```
