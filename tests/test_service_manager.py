@@ -53,11 +53,38 @@ class ServiceCatalogTests(unittest.TestCase):
         self.assertEqual(("camera", "lidar"), service_manager.CATALOG["base"].children)
         self.assertEqual(("tracker", "pcl_segment", "waste_detect"), service_manager.CATALOG["vision"].children)
 
+    def test_manual_control_interfaces_are_safe_and_exclusive(self):
+        remote = service_manager.CATALOG["remote_control"]
+        keyboard = service_manager.CATALOG["keyboard_control"]
+        self.assertTrue(remote.motion_critical)
+        self.assertTrue(keyboard.motion_critical)
+        self.assertIn("keyboard_control", remote.conflicts)
+        self.assertIn("remote_control", keyboard.conflicts)
+        self.assertIn("manual-control-terminal.sh remote", remote.command)
+        self.assertIn("manual-control-terminal.sh keyboard", keyboard.command)
+        self.assertEqual(("controller",), remote.dependencies)
+
+    def test_manual_control_start_safely_hands_over_from_other_input(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+            process = mock.Mock(pid=1234)
+
+            def status(service_id, *_args):
+                return {"state": "external" if service_id == "keyboard_control" else "running" if service_id == "controller" else "stopped"}
+
+            with mock.patch.object(manager, "missing_requirements", return_value=[]), \
+                 mock.patch.object(manager, "status", side_effect=status), \
+                 mock.patch.object(manager, "stop") as stop, \
+                 mock.patch("service_manager.subprocess.Popen", return_value=process):
+                manager.start("remote_control")
+
+            stop.assert_called_once_with("keyboard_control")
+
     def test_mapping_and_navigation_conflicts_are_symmetric(self):
         exclusive = set(service_manager.MAPPERS + service_manager.LOCALIZERS)
         for service_id in exclusive:
             definition = service_manager.CATALOG[service_id]
-            self.assertEqual(exclusive - {service_id}, set(definition.conflicts))
+            self.assertTrue(exclusive - {service_id} <= set(definition.conflicts))
 
     def test_status_distinguishes_owned_external_degraded_and_stopped(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -71,6 +98,32 @@ class ServiceCatalogTests(unittest.TestCase):
                 with mock.patch.object(manager, "_owned_pid", return_value=None), mock.patch.object(manager, "_external_pid", return_value=None):
                     self.assertEqual(manager.status("controller", set())["state"], "stopped")
                     self.assertEqual(manager.status("controller", {"/YB_Node"})["state"], "stopped")
+
+    def test_mcp_status_recognizes_the_installed_multi_brains_api(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+            processes = [
+                (123, 'bash -lc "python3 -c from multi_brains_pre.mcp_service import main; main()"'),
+                (456, "python3 -c from multi_brains_pre.mcp_service import main; main()"),
+            ]
+            with mock.patch.object(manager, "missing_requirements", return_value=[]):
+                result = manager.status("mcp", set(), processes)
+            self.assertEqual("external", result["state"])
+            self.assertEqual(456, result["pid"])
+            self.assertEqual([], result["missing_nodes"])
+
+    def test_network_modes_show_both_adapters_and_switch_only_the_requested_profile(self):
+        status = mock.Mock(stdout="wlP1p1s0:wifi:connected:Hotspot\nwlx001f05570672:wifi:connected:wifihaar-mt7612u\n", returncode=0)
+        switched = mock.Mock(stdout="activated", stderr="", returncode=0)
+        with mock.patch("service_manager.subprocess.run", side_effect=[status, switched, status]) as run:
+            self.assertEqual(["hotspot", "wifi"], [item["mode"] for item in service_manager.ServiceManager.network_modes()["adapters"]])
+            result = service_manager.ServiceManager(Path(tempfile.mkdtemp())).set_network_mode("usb", "wifi")
+        self.assertEqual("wifi", result["adapters"][1]["mode"])
+        self.assertEqual(["nmcli", "connection", "up", "wifihaar-mt7612u", "ifname", "wlx001f05570672"], run.call_args_list[1].args[0])
+
+    def test_usb_adapter_rejects_hotspot_mode(self):
+        with self.assertRaisesRegex(ValueError, "Wi-Fi mode only"):
+            service_manager.ServiceManager(Path(tempfile.mkdtemp())).set_network_mode("usb", "hotspot")
 
     def test_autostart_is_persisted(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -190,11 +243,13 @@ class ServiceCatalogTests(unittest.TestCase):
             manager = service_manager.ServiceManager(Path(directory))
             with mock.patch.object(manager, "_owned_pid", return_value=None), \
                  mock.patch.object(manager, "_external_pid", return_value=321), \
-                 mock.patch("service_manager.subprocess.run"), \
+                 mock.patch("service_manager.os.getpgid", return_value=654), \
+                 mock.patch("service_manager.os.killpg") as kill_group, \
                  mock.patch("service_manager.os.kill", side_effect=OSError), \
                  mock.patch.object(manager, "status", return_value={"state": "stopped"}):
                 result = manager.stop("telemetry")
             self.assertEqual("stopped", result["state"])
+            kill_group.assert_called_once_with(654, service_manager.signal.SIGTERM)
 
     def test_snapshot_uses_primary_services_as_health_denominator(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -240,6 +295,11 @@ class ServiceCatalogTests(unittest.TestCase):
         command = service_manager.CATALOG["asr"].command
         self.assertIn("/home/jetson/software/vioce_toolbox_lib", command)
         self.assertIn("LD_LIBRARY_PATH", command)
+
+    def test_manager_unit_prevents_privilege_escalation(self):
+        unit = (Path(__file__).resolve().parents[1] / "robot-service-manager.service").read_text(encoding="utf-8")
+        self.assertIn("NoNewPrivileges=yes", unit)
+        self.assertIn("UMask=0077", unit)
 
 
 if __name__ == "__main__":

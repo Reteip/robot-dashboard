@@ -78,6 +78,11 @@ enable persistent startup with:
 systemctl --user enable --now robot-service-manager.service
 ```
 
+The unit uses `NoNewPrivileges=yes` and a private `UMask=0077`. It deliberately
+does not use broad filesystem or network namespaces because it must access ROS,
+the local touchscreen/X11 session, NetworkManager, serial robot devices, and
+the shared `/tmp` telemetry cache.
+
 `M3Pro_ws/startup/start-robot.sh` now starts the manager and requests the
 Standard profile instead of opening many terminal-owned launch processes.
 

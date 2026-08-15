@@ -100,6 +100,29 @@ class TelemetryMathTests(unittest.TestCase):
         self.assertEqual(events[1]["level"], "warning")
         self.assertEqual(events[1]["count"], 2)
 
+    def test_info_perception_log_animates_eyes_without_cluttering_messages(self):
+        class Collector:
+            data = {"events": {"sequence": 0, "values": []}}
+
+            def touch(self):
+                self.touched = True
+
+        collector = Collector()
+        info = telemetry.Log()
+        info.level = 20
+        info.name = "/vision"
+        info.msg = "Searching for a blue box"
+        telemetry.TelemetryNode.on_rosout(collector, info)
+        self.assertEqual([], collector.data["events"]["values"])
+        self.assertEqual("searching", collector.data["activity"]["state"])
+        self.assertTrue(collector.touched)
+
+    def test_activity_classifier_prioritizes_alerts_and_robot_actions(self):
+        self.assertEqual(("alert", 6.0), telemetry.classify_activity("Camera fault", "error"))
+        self.assertEqual(("gripping", 3.0), telemetry.classify_activity("Picking up the red cube", "speech"))
+        self.assertEqual(("found", 3.0), telemetry.classify_activity("Object detected", "info"))
+        self.assertEqual(("searching", 3.8), telemetry.classify_activity("Searching for a box", "info"))
+
 
 class ServerParsingTests(unittest.TestCase):
     def test_service_proxy_allows_clean_shutdown_window(self):

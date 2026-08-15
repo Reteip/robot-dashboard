@@ -10,6 +10,12 @@ ExecStart=/usr/bin/bash -lc 'source /home/jetson/M3Pro_ws/startup/ros-env.sh; ex
 Restart=always
 RestartSec=2
 TimeoutStopSec=10
+# This manager needs explicit access to ROS, the X11 touchscreen session,
+# NetworkManager and robot devices, so aggressive filesystem/network sandboxes
+# would stop normal robot operation. These safe controls still prevent the
+# service and every child it starts from gaining additional privileges.
+NoNewPrivileges=yes
+UMask=0077
 
 [Install]
 WantedBy=default.target

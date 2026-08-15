@@ -28,6 +28,10 @@ AUTOSTART_FILE = STATE_DIR / "autostart.json"
 TOKEN_FILE = STATE_DIR / "service-token"
 FRONTEND_FILE = STATE_DIR / "frontend.json"
 ROS_ENV = "/home/jetson/M3Pro_ws/startup/ros-env.sh"
+WIFI_ADAPTERS = {
+    "onboard": {"interface": "wlP1p1s0", "wifi": "wifihaar", "hotspot": "Hotspot", "label": "ONBOARD"},
+    "usb": {"interface": "wlx001f05570672", "wifi": "wifihaar-mt7612u", "label": "USB"},
+}
 ROS_PREFIX = (
     f"source {ROS_ENV}; export ROS_DOMAIN_ID=${{ROS_DOMAIN_ID:-30}}; "
     "export MACHINE=${MACHINE:-OrinNano}; "
@@ -92,6 +96,7 @@ REQUIRED_PACKAGES = {
     "slam_toolbox": ("slam_mapping",), "rtabmap": ("rtabmap_launch",),
     "nav2": ("M3Pro_navigation",), "cartographer_localization": ("M3Pro_navigation",),
     "save_map": ("slam_mapping",), "save_pose_graph": ("slam_mapping",),
+    "remote_control": ("yahboomcar_ctrl",), "keyboard_control": ("yahboomcar_ctrl",),
 }
 REQUIRED_PATHS = {
     "controller": ("/dev/myserial",),
@@ -213,7 +218,13 @@ def service_catalog() -> dict[str, ServiceDefinition]:
         ServiceDefinition("model_tf", "Model & Static TF", "core_child", "URDF robot state, joint states and fixed transforms", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=false lidar:=false odometry:=false model_tf:=true arm:=false apriltag:=false", "car_base.launch.py.*model_tf:=true.*apriltag:=false", ("/robot_state_publisher", "/joint_state_publisher"), ("controller",), detail={"topics": "/joint_states · /tf · /tf_static"}),
         ServiceDefinition("apriltag", "AprilTag", "core_child", "AprilTag camera detection", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=false lidar:=false odometry:=false model_tf:=false arm:=false apriltag:=true", "car_base.launch.py.*model_tf:=false.*apriltag:=true", dependencies=("camera", "model_tf"), detail={"input": "/camera/color/image_raw"}),
         ServiceDefinition("arm", "Arm", "core", "Arm status and joint feedback", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=false lidar:=false odometry:=false model_tf:=false arm:=true apriltag:=false", "car_base.launch.py($| camera:=false lidar:=false odometry:=false model_tf:=false arm:=true)", ("/arm_status",), ("controller",), motion_critical=True, detail={"topics": "/arm_status/arm_joint", "joints": "J1–J6"}),
-        ServiceDefinition("mcp", "MCP Robot API", "intelligence", "Robot tool and command interface", ROS_PREFIX + "exec ros2 launch m3pro_bringup mcp_service.launch.py mcp:=true arm_util:=false waste:=false", "mcp_service.launch.py($| mcp:=true arm_util:=false)", ("/mcp_service",), ("base",), motion_critical=True, detail={"node": "/mcp_service"}),
+        ServiceDefinition("remote_control", "Remote Controller", "manual", "USB gamepad controller for chassis, arm and gripper", f"exec /usr/bin/bash {ROOT}/manual-control-terminal.sh remote", r"start_joy_controller\.py|yahboom_joy_M3Pro", ("/joy_node", "/joy_ctrl"), ("controller",), ("keyboard_control", "nav2", "cartographer_localization", "road_network"), True, {"interface": "Native controller window", "input": "USB gamepad", "safety": "Stops motion when closed"}),
+        ServiceDefinition("keyboard_control", "Keyboard Control", "manual", "Interactive keyboard teleoperation in a dedicated terminal", f"exec /usr/bin/bash {ROOT}/manual-control-terminal.sh keyboard", r"yahboom_keyboard(?:\s|$)", ("/yahboom_keyboard_ctrl",), ("controller",), ("remote_control", "nav2", "cartographer_localization", "road_network"), True, {"interface": "Interactive terminal", "keys": "I/J/K/L · Space stops", "safety": "Stops motion when closed"}),
+        # MCP can be launched through m3pro_bringup or by the installed
+        # multi_brains_pre entry point.  The latter is the robot's normal API
+        # process and does not guarantee a discoverable ROS node, so its
+        # long-lived process is the reliable health signal.
+        ServiceDefinition("mcp", "MCP Robot API", "intelligence", "Robot tool and command interface", ROS_PREFIX + "exec ros2 launch m3pro_bringup mcp_service.launch.py mcp:=true arm_util:=false waste:=false", r"mcp_service\.launch\.py($| mcp:=true arm_util:=false)|multi_brains_pre\.mcp_service", (), ("base",), motion_critical=True, detail={"implementation": "m3pro launch or multi_brains API"}),
         ServiceDefinition("vision", "Vision Services", "intelligence", "Object tracking, point clouds and waste recognition", dependencies=("base",), children=("tracker", "pcl_segment", "waste_detect")),
         ServiceDefinition("tracker", "Object Tracker", "intelligence_child", "Camera object tracking service", ROS_PREFIX + "exec ros2 launch m3pro_bringup arm_util.launch.py tracker:=true pcl:=false kinematics:=false common:=false", "arm_util.launch.py.*tracker:=true.*pcl:=false", ("/super_tracker",), ("base",)),
         ServiceDefinition("pcl_segment", "Point Cloud Segmentation", "intelligence_child", "Depth point-cloud segmentation service", ROS_PREFIX + "exec ros2 launch m3pro_bringup arm_util.launch.py tracker:=false pcl:=true kinematics:=false common:=false", "arm_util.launch.py.*tracker:=false.*pcl:=true", ("/pcl_segment",), ("base",)),
@@ -232,9 +243,9 @@ def service_catalog() -> dict[str, ServiceDefinition]:
         ServiceDefinition("cartographer", "Cartographer", "mapping", "2D graph-based mapping", ROS_PREFIX + "exec ros2 launch slam_mapping cartographer.launch.py", "ros2 launch slam_mapping cartographer.launch.py", ("/cartographer_node",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "cartographer"), True, {"output": "raster map · pbstream"}),
         ServiceDefinition("slam_toolbox", "Slam Toolbox", "mapping", "Online asynchronous 2D mapping", ROS_PREFIX + "exec ros2 launch slam_mapping online_async_launch.py", "ros2 launch slam_mapping online_async_launch.py", ("/slam_toolbox",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "slam_toolbox"), True, {"output": "raster map · pose graph"}),
         ServiceDefinition("rtabmap", "RTAB-Map", "mapping", "RGB-D mapping and localization", ROS_PREFIX + "exec ros2 launch rtabmap_launch rtabmap.launch.py rgb_topic:=/camera/color/image_raw depth_topic:=/camera/depth/image_raw camera_info_topic:=/camera/color/camera_info odom_topic:=/odom", "ros2 launch rtabmap_launch rtabmap.launch.py", (), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "rtabmap"), True, {"output": "~/.ros/rtabmap.db"}),
-        ServiceDefinition("nav2", "Navigation", "mode", "Nav2 navigation on a saved map", ROS_PREFIX + "exec ros2 launch M3Pro_navigation navigation2.launch.py", "ros2 launch M3Pro_navigation navigation2.launch.py", ("/bt_navigator", "/controller_server"), ("controller", "base", "odometry"), tuple(MAPPERS + ("cartographer_localization", "road_network")), True, {"localization": "AMCL / Slam Toolbox / Cartographer / RTAB-Map"}),
-        ServiceDefinition("cartographer_localization", "Rapid Relocalization", "mode", "Cartographer pbstream localization", ROS_PREFIX + "exec ros2 launch M3Pro_navigation cartographer_localization.launch.py", "ros2 launch M3Pro_navigation cartographer_localization.launch.py", ("/cartographer_node",), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "road_network")), True, {"map": "pbstream"}),
-        ServiceDefinition("road_network", "Road Network", "mode", "Docker road-network navigation stack", "/home/jetson/M3Pro_ws/RoadNetwork/cli/roadnet start; exec sleep infinity", "docker.*roadnet|roadnet_nav2.launch.py", (), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "cartographer_localization")), True, {"container": "roadnet", "map": "map.yaml · map.geojson"}, "/home/jetson/M3Pro_ws/RoadNetwork/cli/roadnet off"),
+        ServiceDefinition("nav2", "Navigation", "mode", "Nav2 navigation on a saved map", ROS_PREFIX + "exec ros2 launch M3Pro_navigation navigation2.launch.py", "ros2 launch M3Pro_navigation navigation2.launch.py", ("/bt_navigator", "/controller_server"), ("controller", "base", "odometry"), tuple(MAPPERS + ("cartographer_localization", "road_network", "remote_control", "keyboard_control")), True, {"localization": "AMCL / Slam Toolbox / Cartographer / RTAB-Map"}),
+        ServiceDefinition("cartographer_localization", "Rapid Relocalization", "mode", "Cartographer pbstream localization", ROS_PREFIX + "exec ros2 launch M3Pro_navigation cartographer_localization.launch.py", "ros2 launch M3Pro_navigation cartographer_localization.launch.py", ("/cartographer_node",), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "road_network", "remote_control", "keyboard_control")), True, {"map": "pbstream"}),
+        ServiceDefinition("road_network", "Road Network", "mode", "Docker road-network navigation stack", "/home/jetson/M3Pro_ws/RoadNetwork/cli/roadnet start; exec sleep infinity", "docker.*roadnet|roadnet_nav2.launch.py", (), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "cartographer_localization", "remote_control", "keyboard_control")), True, {"container": "roadnet", "map": "map.yaml · map.geojson"}, "/home/jetson/M3Pro_ws/RoadNetwork/cli/roadnet off"),
         ServiceDefinition("save_map", "Save Raster Map", "mapping_action", "Save the current occupancy grid", ROS_PREFIX + "exec ros2 launch slam_mapping save_map.launch.py", "ros2 launch slam_mapping save_map.launch.py", detail={"output": "M3Pro_navigation/map"}),
         ServiceDefinition("save_pose_graph", "Save Pose Graph", "mapping_action", "Save Slam Toolbox map and pose graph", ROS_PREFIX + "exec ros2 launch slam_mapping save_slamtoolbox_map.launch.py", "ros2 launch slam_mapping save_slamtoolbox_map.launch.py", detail={"output": "~/map"}),
         ServiceDefinition("save_pbstream", "Save PBStream", "mapping_action", "Write the active Cartographer state", ROS_PREFIX + "exec ros2 service call /write_state cartographer_ros_msgs/srv/WriteState \"{filename: '/home/jetson/map/latest.pbstream'}\"", "ros2 service call /write_state", detail={"output": "/home/jetson/map/latest.pbstream"}),
@@ -278,6 +289,47 @@ class ServiceManager:
     def frontend(self) -> dict[str, str]:
         selected = selected_frontend()
         return {"selected": selected, "active": CATALOG["kiosk"].detail.get("frontend", "WebKit"), "fallback": "web"}
+
+    @staticmethod
+    def network_modes() -> dict[str, object]:
+        """Report the two fixed Wi-Fi adapters without touching their state."""
+        states = {adapter: {"adapter": adapter, **details, "mode": "offline", "connection": "", "active": False} for adapter, details in WIFI_ADAPTERS.items()}
+        try:
+            result = subprocess.run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"], capture_output=True, text=True, timeout=4, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            return {"adapters": list(states.values()), "available": False}
+        by_interface = {details["interface"]: adapter for adapter, details in WIFI_ADAPTERS.items()}
+        for line in result.stdout.splitlines():
+            fields = line.split(":", 3)
+            if len(fields) != 4 or fields[1] != "wifi" or fields[0] not in by_interface:
+                continue
+            adapter = by_interface[fields[0]]
+            state, connection = fields[2], fields[3]
+            details = WIFI_ADAPTERS[adapter]
+            mode = "hotspot" if connection == details.get("hotspot") else "wifi" if state == "connected" else "offline"
+            states[adapter].update({"mode": mode, "connection": connection, "active": state == "connected"})
+        return {"adapters": list(states.values()), "available": True}
+
+    def set_network_mode(self, adapter: str, mode: str) -> dict[str, object]:
+        """Activate one approved profile on one approved Wi-Fi adapter."""
+        if adapter not in WIFI_ADAPTERS:
+            raise ValueError("Unknown Wi-Fi adapter")
+        if mode not in ("wifi", "hotspot"):
+            raise ValueError("Network mode must be 'wifi' or 'hotspot'")
+        details = WIFI_ADAPTERS[adapter]
+        if mode not in details:
+            raise ValueError(f"{details['label'].title()} Wi-Fi supports Wi-Fi mode only")
+        profile = details[mode]
+        with self.lock:
+            try:
+                result = subprocess.run(["nmcli", "connection", "up", profile, "ifname", details["interface"]], capture_output=True, text=True, timeout=25, check=False)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("Network switch timed out")
+            except OSError as error:
+                raise RuntimeError(f"NetworkManager unavailable: {error}")
+        if result.returncode:
+            raise RuntimeError((result.stderr or result.stdout or "NetworkManager rejected the request").strip())
+        return self.network_modes()
 
     def set_frontend(self, frontend: str) -> dict[str, str]:
         if frontend not in {"web", "qml"}:
@@ -382,7 +434,11 @@ class ServiceManager:
     @staticmethod
     def _external_pid_from_snapshot(pattern: str, processes: list[tuple[int, str]]) -> int | None:
         try:
-            return next((pid for pid, command in processes if pid != os.getpid() and re.search(pattern, command)), None)
+            matches = [(pid, command) for pid, command in processes if pid != os.getpid() and re.search(pattern, command)]
+            # Startup wrappers often repeat their child's command text. Prefer
+            # the actual worker process, which gives the UI and stop wait loop
+            # the meaningful PID instead of the transient shell wrapper.
+            return next((pid for pid, command in matches if not re.match(r"(?:/(?:usr/)?bin/)?(?:ba)?sh\b", command)), matches[0][0] if matches else None)
         except re.error:
             return None
 
@@ -503,6 +559,15 @@ class ServiceManager:
                 return current
             active = {value: self.status(value, set())["state"] for value in definition.conflicts}
             conflicts = [value for value, state in active.items() if state in ("running", "external", "starting", "degraded")]
+            # Keyboard and gamepad are two front ends for the same manual
+            # control role. Selecting one is an explicit request to hand over
+            # from the other, so stop and zero the old input before launching
+            # the new one. Autonomous navigation modes still require an
+            # explicit stop and are never switched implicitly.
+            manual_conflicts = [value for value in conflicts if definition.group == "manual" and CATALOG[value].group == "manual"]
+            for conflict_id in manual_conflicts:
+                self.stop(conflict_id)
+            conflicts = [value for value in conflicts if value not in manual_conflicts]
             if conflicts:
                 raise RuntimeError("Stop conflicting service(s): " + ", ".join(conflicts))
             missing = [value for value in definition.dependencies if self.status(value, set())["state"] == "stopped"]
@@ -539,6 +604,7 @@ class ServiceManager:
                 return self.status(service_id, set())
             if definition.motion_critical:
                 self._safe_zero_motion()
+            external_pgid = None
             if pid:
                 process = self.processes.get(service_id)
                 try:
@@ -562,8 +628,12 @@ class ServiceManager:
                     pass
             elif definition.stop_command:
                 subprocess.run(["/usr/bin/bash", "-lc", definition.stop_command], cwd=str(ROOT), timeout=15, check=False)
-            else:
-                subprocess.run(["pkill", "-TERM", "-f", definition.process_pattern], timeout=3, check=False)
+            elif external_pid:
+                try:
+                    external_pgid = os.getpgid(external_pid)
+                    os.killpg(external_pgid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
             if external_pid:
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
@@ -571,8 +641,9 @@ class ServiceManager:
                     except OSError: break
                     time.sleep(0.1)
                 else:
-                    if definition.process_pattern:
-                        subprocess.run(["pkill", "-KILL", "-f", definition.process_pattern], timeout=3, check=False)
+                    if external_pgid is not None:
+                        try: os.killpg(external_pgid, signal.SIGKILL)
+                        except ProcessLookupError: pass
             self._pidfile(service_id).unlink(missing_ok=True)
             self.started_at.pop(service_id, None)
             process = self.processes.pop(service_id, None)
@@ -651,6 +722,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parts == ["v1", "services"]: return self._json(200, MANAGER.snapshot())
             if parts == ["v1", "frontend"]: return self._json(200, MANAGER.frontend())
+            if parts == ["v1", "network", "modes"]: return self._json(200, MANAGER.network_modes())
             if len(parts) == 3 and parts[:2] == ["v1", "services"]: return self._json(200, MANAGER.status(parts[2]))
             if len(parts) == 4 and parts[:2] == ["v1", "services"] and parts[3] == "logs": return self._json(200, {"lines": MANAGER.tail(parts[2])})
             self._json(404, {"error": "Not found"})
@@ -668,6 +740,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(parts) == 4 and parts[:2] == ["v1", "services"] and parts[3] == "autostart":
                 return self._json(200, MANAGER.set_autostart(parts[2], bool(body.get("enabled"))))
             if parts == ["v1", "frontend"]: return self._json(200, MANAGER.set_frontend(str(body.get("frontend", ""))))
+            if parts == ["v1", "network", "modes"]: return self._json(200, MANAGER.set_network_mode(str(body.get("adapter", "")), str(body.get("mode", ""))))
             if parts == ["v1", "profiles", "standard", "start"]: return self._json(200, MANAGER.start_profile("standard"))
             if parts == ["v1", "stack", "stop"] and body.get("confirm") is True: return self._json(200, MANAGER.stop_stack())
             self._json(404, {"error": "Not found"})

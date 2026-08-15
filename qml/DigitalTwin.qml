@@ -4,8 +4,8 @@ import QtQuick 2.15
    Lightweight M3 Pro digital twin.
 
    The view follows the installed M3Pro/urdf/m3pro.urdf and the physical
-   robot: a broad four-wheel base with mecanum wheels, angled touchscreen, rotating
-   arm turret and six-joint white/black servo arm.  It uses only QML items;
+   robot photographs: a broad four-wheel base with mecanum drive, forward touchscreen,
+   raised arm turret and white/black servo arm. It uses only QML items;
    no STL loading, scene graph 3D, shader, or continuous redraw is needed.
 */
 Item {
@@ -65,24 +65,31 @@ Item {
         Behavior on x { NumberAnimation { duration: 170; easing.type: Easing.OutCubic } }
         Behavior on rotation { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
-        // Side elevation: long, low M3 Pro chassis with the front at left.
-        Item { x: parent.width*.14; y: parent.height*.60; width: parent.width*.72; height: parent.height*.19
+        // Broad M3 Pro chassis: layered panels give a modest three-quarter
+        // depth cue while preserving a lightweight side/elevation rendering.
+        Item { x: parent.width*.08; y: parent.height*.59; width: parent.width*.84; height: parent.height*.21
+            Rectangle { x: parent.width*.07; y: -parent.height*.13; width: parent.width*.74; height: parent.height*.28; radius: 10; color: "#1a2d38"; border.color: "#6d8a99"; rotation: -4 }
+            Rectangle { x: parent.width*.12; y: -parent.height*.07; width: parent.width*.63; height: parent.height*.18; radius: 6; color: "#0b151d"; border.color: "#487286"; rotation: -4 }
             Rectangle { anchors.fill: parent; radius: 10; color: "#101d27"; border.color: "#52788a"; border.width: 1 }
             Rectangle { x: parent.width*.05; y: parent.height*.25; width: parent.width*.88; height: parent.height*.50; radius: 6; color: "#0a151e"; border.color: "#385d70" }
             Rectangle { x: parent.width*.13; y: parent.height*.34; width: parent.width*.67; height: parent.height*.30; radius: 3; color: "#142c3a"; border.color: "#699ab0" }
             Rectangle { x: parent.width*.18; y: parent.height*.42; width: parent.width*.55; height: parent.height*.12; radius: 3; color: "#07151f"; border.color: "#2b607b" }
             Rectangle { x: parent.width*.18; y: parent.height*.77; width: parent.width*.59; height: 3; radius: 2; color: twin.cyan; opacity: .52 }
+            // Sloped bumper and front sensor/camera housing at the nose.
+            Rectangle { x: parent.width*.80; y: parent.height*.20; width: parent.width*.15; height: parent.height*.58; radius: 7; color: "#17242c"; border.color: "#7090a0"; rotation: 8 }
+            Rectangle { x: parent.width*.87; y: parent.height*.34; width: parent.width*.10; height: parent.height*.22; radius: 4; color: "#050c12"; border.color: twin.cyan }
+            Rectangle { x: parent.width*.895; y: parent.height*.40; width: parent.width*.035; height: parent.height*.09; radius: 4; color: twin.cyan; opacity: .9 }
             // Characteristic silver M3 Pro side chevrons.
             Rectangle { x: parent.width*.31; y: parent.height*.62; width: parent.width*.25; height: parent.height*.09; radius: 2; color: "transparent"; border.color: "#bdcbcf"; border.width: 3; rotation: -8 }
             Rectangle { x: parent.width*.56; y: parent.height*.62; width: parent.width*.12; height: parent.height*.09; radius: 2; color: "transparent"; border.color: "#bdcbcf"; border.width: 3; rotation: 10 }
         }
 
-        // The near-side pair are deliberately dominant in a side view.  The
-        // smaller pair behind them preserve the actual four-wheel geometry.
+        // Four mecanum wheel housings: two bright near wheels and two raised,
+        // shaded far wheels make the base feel as wide as the real robot.
         Repeater { model: 2
             Item {
                 readonly property int wheelIndex: index
-                x: index === 0 ? parent.width*.17 : parent.width*.68
+                x: index === 0 ? parent.width*.10 : parent.width*.72
                 y: parent.height*.725; width: parent.width*.19; height: parent.height*.18
                 Rectangle { anchors.fill: parent; radius: width*.42; color: "#03080d"; border.color: "#718a95"; border.width: 1 }
                 Rectangle { anchors.centerIn: parent; width: parent.width*.64; height: parent.height*.64; radius: width*.32; color: "#111f28"; border.color: "#315b70" }
@@ -95,32 +102,42 @@ Item {
         }
         Repeater { model: 2
             Item {
-                x: index === 0 ? parent.width*.25 : parent.width*.75
-                y: parent.height*.695; width: parent.width*.135; height: parent.height*.128; z: -1
-                opacity: .65
+                x: index === 0 ? parent.width*.18 : parent.width*.80
+                y: parent.height*.675; width: parent.width*.15; height: parent.height*.142; z: -1
+                opacity: .78
                 Rectangle { anchors.fill: parent; radius: width*.40; color: "#03080d"; border.color: "#557481" }
                 Rectangle { anchors.centerIn: parent; width: parent.width*.60; height: parent.height*.60; radius: width*.30; color: "#16252d" }
             }
         }
 
-        // Rear touchscreen seen edge-on.  In this side view left is the rear:
-        // the arm faces forward, to the right, away from the display.
-        Item { x: parent.width*.19; y: parent.height*.50; width: parent.width*.25; height: parent.height*.14; rotation: -17; transformOrigin: Item.Bottom
+        // The actual 7-inch console is a prominent forward-facing angled
+        // panel, not a tiny rear detail. Its bezel and live cyan rows make the
+        // twin immediately recognisable from the robot photos.
+        Item { x: parent.width*.10; y: parent.height*.45; width: parent.width*.34; height: parent.height*.19; rotation: -17; transformOrigin: Item.Bottom
             Rectangle { anchors.fill: parent; radius: 6; color: "#172633"; border.color: "#7c9aaa"; border.width: 2 }
             Rectangle { anchors.margins: 10; anchors.fill: parent; radius: 3; color: "#041827"; border.color: "#287aa1" }
-            Repeater { model: 4; Rectangle { x: 12; y: 16 + index*parent.height*.17; width: parent.width*.62; height: 2; color: twin.cyan; opacity: .38 } }
+            Repeater { model: 4; Rectangle { x: 12; y: 16 + index*parent.height*.17; width: parent.width*.66; height: 2; color: twin.cyan; opacity: .38 } }
             Rectangle { anchors.right: parent.right; anchors.rightMargin: 13; anchors.top: parent.top; anchors.topMargin: 15; width: parent.width*.17; height: parent.height*.48; radius: 3; color: "#0b3450"; border.color: "#54bbeb" }
+        }
+
+        // The visible cable loop between controller, pedestal and arm is a
+        // defining physical feature. A few quiet rounded segments imply it
+        // without the cost of a painted path or shader.
+        Item { x: parent.width*.34; y: parent.height*.43; width: parent.width*.29; height: parent.height*.22; rotation: 18
+            Rectangle { x: 0; y: height*.14; width: width*.70; height: 5; radius: 3; color: "#080d12"; border.color: "#415663" }
+            Rectangle { x: width*.62; y: height*.14; width: 5; height: height*.62; radius: 3; color: "#080d12"; border.color: "#415663" }
+            Rectangle { x: width*.26; y: height*.73; width: width*.40; height: 5; radius: 3; color: "#080d12"; border.color: "#415663" }
         }
 
         // The real arm is mounted high above the deck on a braced cylindrical
         // pedestal, not directly on the chassis.  These rings and stanchions
         // form its unmistakable side-view profile.
-        Rectangle { x: parent.width*.535; y: parent.height*.475; width: parent.width*.205; height: parent.height*.20; radius: height*.20; color: "#d0d9d7"; border.color: "#738d98"; border.width: 1 }
+        Rectangle { x: parent.width*.535; y: parent.height*.475; width: parent.width*.225; height: parent.height*.20; radius: height*.20; color: "#d0d9d7"; border.color: "#738d98"; border.width: 1 }
         Rectangle { x: parent.width*.548; y: parent.height*.493; width: parent.width*.179; height: parent.height*.155; radius: 4; color: "#17242c"; border.color: "#5f7d89" }
         Repeater { model: 4
             Rectangle { x: parent.width*(.56 + index*.041); y: parent.height*.49; width: parent.width*.011; height: parent.height*.16; radius: 2; color: "#c5d2d2"; border.color: "#728d98" }
         }
-        Rectangle { x: parent.width*.523; y: parent.height*.635; width: parent.width*.23; height: parent.height*.038; radius: height*.48; color: "#e3e8e5"; border.color: "#77939f"; border.width: 1 }
+        Rectangle { x: parent.width*.515; y: parent.height*.635; width: parent.width*.25; height: parent.height*.038; radius: height*.48; color: "#e3e8e5"; border.color: "#77939f"; border.width: 1 }
         Rectangle { x: parent.width*.54; y: parent.height*.468; width: parent.width*.20; height: parent.height*.043; radius: height*.48; color: "#e3e8e5"; border.color: "#77939f"; border.width: 1 }
         Rectangle { x: parent.width*.565; y: parent.height*.452; width: parent.width*.15; height: parent.height*.04; radius: 5; color: "#dbe4e1"; border.color: "#77939f" }
         Rectangle { x: parent.width*.588; y: parent.height*.445; width: parent.width*.105; height: parent.height*.022; radius: 3; color: "#1a2630"; border.color: twin.cyan }
@@ -191,5 +208,5 @@ Item {
         Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
         Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
     }
-    Text { anchors.left: parent.left; anchors.bottom: parent.bottom; text: moving ? "LIVE DRIVE + ARM VECTOR" : "DIGITAL TWIN · LIVE JOINT FEEDBACK"; color: moving ? mint : "#6f95aa"; font.pixelSize: 9; font.bold: true; font.letterSpacing: 1.1 }
+    Text { anchors.left: parent.left; anchors.bottom: parent.bottom; text: moving ? "LIVE DRIVE + ARM VECTOR" : "ROSMASTER M3 PRO · LIVE JOINT FEEDBACK"; color: moving ? mint : "#6f95aa"; font.pixelSize: 9; font.bold: true; font.letterSpacing: 1.1 }
 }

@@ -15,11 +15,12 @@ Item {
 
     readonly property var coreIds: ["controller", "base", "odometry", "robot_model", "arm"]
     readonly property var aiIds: ["mcp", "vision", "arm_intelligence", "asr", "openclaw_gateway", "openclaw_bridge"]
+    readonly property var manualControlIds: ["remote_control", "keyboard_control"]
     readonly property var systemIds: ["telemetry", "dashboard_api", "kiosk", "audio"]
     readonly property var mappingIds: ["gmapping", "cartographer", "slam_toolbox", "rtabmap"]
     readonly property var navigationIds: ["nav2", "cartographer_localization"]
     readonly property var mappingActionIds: ["save_map", "save_pose_graph", "save_pbstream"]
-    readonly property var iconMap: ({controller:"↔", base:"◉", odometry:"⌁", robot_model:"TF", arm:"⌁", mcp:"M", vision:"◎", arm_intelligence:"IK", asr:"≈", openclaw_gateway:"OC", openclaw_bridge:"↔", telemetry:"▥", dashboard_api:"API", kiosk:"▣", audio:"♪"})
+    readonly property var iconMap: ({controller:"↔", base:"◉", odometry:"⌁", robot_model:"TF", arm:"⌁", remote_control:"⌁", keyboard_control:"⌨", mcp:"M", vision:"◎", arm_intelligence:"IK", asr:"≈", openclaw_gateway:"OC", openclaw_bridge:"↔", telemetry:"▥", dashboard_api:"API", kiosk:"▣", audio:"♪"})
 
     function byId(id) { for (var i = 0; i < services.length; ++i) if (services[i].id === id) return services[i]; return null }
     function rows(ids) { var values = []; for (var i = 0; i < ids.length; ++i) { var item = byId(ids[i]); if (item) values.push(item) } return values }
@@ -39,7 +40,6 @@ Item {
     }
     function modeDetail(ids) { var list = rows(ids), active = []; for (var i = 0; i < list.length; ++i) if (["running", "external", "starting", "degraded", "failed"].includes(list[i].state)) active.push(list[i].name); return active.length ? active.join(" · ") : "Not active" }
     function actionFor(service) { return service && (service.state === "stopped" || service.state === "failed") ? "start" : "stop" }
-
     ColumnLayout { anchors.fill: parent; spacing: 12
         ConsolePanel { Layout.fillWidth: true; Layout.preferredHeight: 112; title: "ROBOT SERVICES"; tag: root.healthy(root.coreIds); accent: root.cyan
             RowLayout { anchors.fill: parent; spacing: 13
@@ -73,15 +73,15 @@ Item {
                 }
             }
             ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 520; spacing: 12
-                ConsolePanel { Layout.fillWidth: true; Layout.fillHeight: true; title: "OPERATING MODE"; tag: "ONE AT A TIME"; accent: "#7dbce7"
-                    Column { anchors.fill: parent; spacing: 7
+                ConsolePanel { Layout.fillWidth: true; Layout.fillHeight: true; title: "OPERATING MODE"; tag: "MODES + MANUAL INPUT"; accent: "#7dbce7"
+                    Column { anchors.fill: parent; spacing: 6
                         Repeater { model: [
                             ["◉", "STANDARD", ["controller", "base"], "controller", "Base robot services"],
                             ["▦", "MAPPING", root.mappingIds, "slam_toolbox", root.modeDetail(root.mappingIds)],
                             ["➤", "NAVIGATION", root.navigationIds, "nav2", root.modeDetail(root.navigationIds)],
                             ["◇", "ROAD NETWORK", ["road_network"], "road_network", root.modeDetail(["road_network"])]
                         ]
-                            delegate: Rectangle { width: parent.width; height: 64; radius: 9; color: "#091c2b"; border.color: root.color(root.worst(modelData[2])); property var target: root.byId(modelData[3])
+                            delegate: Rectangle { width: parent.width; height: 54; radius: 9; color: "#091c2b"; border.color: root.color(root.worst(modelData[2])); property var target: root.byId(modelData[3])
                                 MouseArea { anchors.fill: parent; z: 0; cursorShape: Qt.PointingHandCursor; onClicked: {
                                     if (modelData[1] === "MAPPING") root.openMode("MAPPING", root.mappingIds.concat(root.mappingActionIds))
                                     else if (modelData[1] === "NAVIGATION") root.openMode("NAVIGATION", root.navigationIds)
@@ -92,7 +92,7 @@ Item {
                                     Text { text: modelData[1]; color: "#d8edf8"; font.pixelSize: 14; font.bold: true; font.letterSpacing: 1 }
                                     Text { text: modelData[4]; color: "#7899ae"; font.pixelSize: 10; width: parent.width; elide: Text.ElideRight }
                                 }
-                                Button { z: 1; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: 105; height: 42; enabled: target && !["starting", "stopping", "unavailable"].includes(target.state)
+                                Button { z: 1; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: 105; height: 38; enabled: target && !["starting", "stopping", "unavailable"].includes(target.state)
                                     text: (modelData[1] === "MAPPING" || modelData[1] === "NAVIGATION") ? "SELECT" : (root.worst(modelData[2]) === "stopped" ? "START" : String(root.worst(modelData[2])).toUpperCase())
                                     onClicked: {
                                         if (modelData[1] === "STANDARD") root.startStandard()
@@ -102,6 +102,23 @@ Item {
                                     }
                                     contentItem: Text { text: parent.text; color: parent.enabled ? root.color(root.worst(modelData[2])) : "#637b8a"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                                     background: Rectangle { radius: 7; color: "#0a2334"; border.color: parent.enabled ? root.color(root.worst(modelData[2])) : "#405464" }
+                                }
+                            }
+                        }
+                        Text { width: parent.width; height: 20; text: "MANUAL CONTROL  ·  ONE INTERFACE AT A TIME"; color: root.mint; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1; verticalAlignment: Text.AlignBottom }
+                        Repeater { model: root.rows(root.manualControlIds)
+                            delegate: Rectangle { width: parent.width; height: 58; radius: 9; color: "#091c2b"; border.color: root.color(modelData.state)
+                                MouseArea { anchors.fill: parent; z: 0; cursorShape: Qt.PointingHandCursor; onClicked: root.openService(modelData) }
+                                Text { x: 12; anchors.verticalCenter: parent.verticalCenter; text: root.iconMap[modelData.id] || "•"; color: root.mint; font.pixelSize: 19; font.bold: true }
+                                Column { x: 45; width: parent.width - 216; anchors.verticalCenter: parent.verticalCenter; spacing: 4
+                                    Text { width: parent.width; text: modelData.name.toUpperCase(); color: "#d8edf8"; font.pixelSize: 12; font.bold: true; font.letterSpacing: 0.5; elide: Text.ElideRight }
+                                    Text { width: parent.width; text: (modelData.id === "remote_control" ? "USB GAMEPAD + ARM" : "I/J/K/L · SPACE STOPS") + "  ·  " + String(modelData.state).toUpperCase(); color: root.color(modelData.state); font.pixelSize: 9; font.bold: true; elide: Text.ElideRight }
+                                }
+                                Button { z: 1; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: 155; height: 40; enabled: !["starting", "stopping", "unavailable"].includes(modelData.state)
+                                    text: root.actionFor(modelData) === "start" ? (modelData.id === "remote_control" ? "▶  START GAMEPAD" : "▶  OPEN KEYBOARD") : "■  STOP & ZERO"
+                                    onClicked: root.serviceAction(modelData.id, root.actionFor(modelData))
+                                    contentItem: Text { text: parent.text; color: parent.enabled ? root.color(modelData.state === "stopped" ? "running" : modelData.state) : "#637b8a"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    background: Rectangle { radius: 7; color: root.actionFor(modelData) === "start" ? "#0a2334" : "#2a1720"; border.color: parent.enabled ? root.color(modelData.state === "stopped" ? "running" : modelData.state) : "#405464" }
                                 }
                             }
                         }

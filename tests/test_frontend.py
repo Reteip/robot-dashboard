@@ -48,6 +48,11 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn("/api/services", qml)
         self.assertIn("/api/exit", qml)
         self.assertIn("Live robot telemetry", qml)
+        self.assertIn('path.indexOf("/api/services/") === 0', qml)
+        self.assertIn("serviceActionRequest ? 15000 : 4000", qml)
+        self.assertIn('activity.state === "alert"', qml)
+        self.assertIn('mood === "searching"', (ROOT / "qml" / "ShaderEyes.qml").read_text(encoding="utf-8"))
+        self.assertIn('recentPinches >= 5', (ROOT / "qml" / "ShaderEyes.qml").read_text(encoding="utf-8"))
         self.assertNotIn("ShaderEffect", qml)
 
     def test_qml_status_and_services_reserve_space_for_live_controls(self):
@@ -57,6 +62,14 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn('root.number("telemetry.battery.voltage", 0).toFixed(2) + " V"', status)
         self.assertIn('Layout.preferredHeight: 112', services)
         self.assertIn('Layout.preferredWidth: 210', services)
+        self.assertNotIn('NETWORK MODES', services)
+        self.assertNotIn('networkModeRequested', services)
+        self.assertIn('manualControlIds: ["remote_control", "keyboard_control"]', services)
+        self.assertIn('MANUAL CONTROL', services)
+        self.assertIn('START GAMEPAD', services)
+        self.assertIn('OPEN KEYBOARD', services)
+        self.assertNotIn('Layout.preferredHeight: 142; title: "MANUAL CONTROL"', services)
+        self.assertNotIn('/api/network/modes', (ROOT / "qml" / "Main.qml").read_text(encoding="utf-8"))
 
     def test_qml_services_expose_all_mode_choices_and_composite_children(self):
         services = (ROOT / "qml" / "ServicesView.qml").read_text(encoding="utf-8")
@@ -78,6 +91,8 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn('motion: root.value("telemetry.motion"', status)
         self.assertIn("m3pro.urdf", twin)
         self.assertIn("four-wheel base", twin)
+        self.assertIn("forward touchscreen", twin)
+        self.assertIn("visible cable loop", twin)
         self.assertNotIn("ShaderEffect", twin)
 
     def test_qml_cpu_panel_keeps_resource_metrics_with_the_cpu_readout(self):

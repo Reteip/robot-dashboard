@@ -591,6 +591,7 @@ def robot_telemetry() -> dict[str, object]:
         "battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
         "speech": {"available": False, "text": "", "speaking": False, "started": 0},
         "mood": {"available": False, "name": "default", "sequence": 0, "received": 0},
+        "activity": {"state": "idle", "label": "READY", "sequence": 0, "until": 0},
         "events": {"sequence": 0, "values": []},
     }
     try:
@@ -711,6 +712,9 @@ class Handler(SimpleHTTPRequestHandler):
         if route == "/api/frontend":
             self.proxy_service_manager("GET", "/v1/frontend")
             return
+        if route == "/api/network/modes":
+            self.proxy_service_manager("GET", "/v1/network/modes")
+            return
         if route == "/api/status":
             payload = json.dumps(status()).encode("utf-8")
             self.send_response(200)
@@ -789,7 +793,7 @@ class Handler(SimpleHTTPRequestHandler):
         if origin and not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost)(?::\d+)?", origin):
             self.send_error(403, "Cross-origin control request rejected")
             return
-        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route in ("/api/service-stack/stop", "/api/frontend"):
+        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route in ("/api/service-stack/stop", "/api/frontend", "/api/network/modes"):
             if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
                 self.send_error(415, "Service controls require application/json")
                 return
@@ -797,6 +801,7 @@ class Handler(SimpleHTTPRequestHandler):
             manager_path = manager_path.replace("/api/service-profiles", "/v1/profiles", 1)
             manager_path = manager_path.replace("/api/service-stack", "/v1/stack", 1)
             manager_path = manager_path.replace("/api/frontend", "/v1/frontend", 1)
+            manager_path = manager_path.replace("/api/network/modes", "/v1/network/modes", 1)
             length = min(int(self.headers.get("Content-Length", "0")), 4096)
             self.proxy_service_manager("POST", manager_path, self.rfile.read(length))
             return

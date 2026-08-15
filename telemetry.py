@@ -24,6 +24,27 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 CACHE = Path(os.environ.get("M3_TELEMETRY_CACHE", "/tmp/m3-dashboard-telemetry.json"))
 
+# These are deliberately broad and conservative.  They turn the status text
+# emitted by the existing robot stack into short-lived display cues; no new ROS
+# subscriptions, inference loop, or control command is introduced.
+ACTIVITY_KEYWORDS = {
+    "alert": ("fatal", "error", "exception", "failed", "fault", "collision", "blocked", "emergency"),
+    "gripping": ("grip", "grasp", "pick up", "picking up", "pickup", "pick-up", "close gripper", "release object"),
+    "found": ("found", "detected", "recognised", "recognized", "target acquired", "object located"),
+    "searching": ("search", "find", "looking for", "scan for", "track", "box", "cube", "shape", "object"),
+}
+
+
+def classify_activity(text: str, level: str = "info") -> tuple[str, float] | None:
+    """Return a friendly live cue and a short lifetime for robot status text."""
+    message = str(text).lower()
+    if level in ("error", "fatal") or any(word in message for word in ACTIVITY_KEYWORDS["alert"]):
+        return ("alert", 6.0)
+    for state in ("gripping", "found", "searching"):
+        if any(word in message for word in ACTIVITY_KEYWORDS[state]):
+            return (state, 3.8 if state == "searching" else 3.0)
+    return None
+
 
 def quaternion_to_euler(x: float, y: float, z: float, w: float) -> list[float]:
     sinr_cosp = 2 * (w * x + y * z)
@@ -100,10 +121,12 @@ class TelemetryNode(Node):
             "battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
             "speech": {"available": True, "text": "", "speaking": False, "started": 0},
             "mood": {"available": False, "name": "default", "sequence": 0, "received": 0},
+            "activity": {"state": "idle", "label": "READY", "sequence": 0, "until": 0},
             "events": {"sequence": 0, "values": []},
             "ros_graph": {"online": False, "nodes": 0, "names": [], "updated": 0},
         }
         self.battery_estimator = BatteryEstimator()
+        self.previous_joints: list[float] = []
         self.tf_buffer = Buffer(cache_time=Duration(seconds=5))
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.create_subscription(JointState, "/arm_status/arm_joint", self.on_joints, 10)
@@ -154,12 +177,37 @@ class TelemetryNode(Node):
         })
         del values[:-30]
 
+    def set_activity(self, state: str, lifetime: float, label: str | None = None, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        previous = self.data.get("activity", {})
+        sequence = int(previous.get("sequence", 0)) + 1 if isinstance(previous, dict) else 1
+        labels = {
+            "idle": "READY", "reaching": "ARM MOVING", "gripping": "GRIPPING",
+            "searching": "SEARCHING", "found": "TARGET FOUND", "alert": "PLEASE CHECK",
+        }
+        self.data["activity"] = {"state": state, "label": label or labels.get(state, state.upper()), "sequence": sequence, "until": round(now + lifetime, 3)}
+
+    def refresh_activity(self) -> None:
+        activity = self.data.get("activity", {})
+        if isinstance(activity, dict) and time.time() >= float(activity.get("until", 0)):
+            self.data["activity"] = {**activity, "state": "idle", "label": "READY", "until": 0}
+
     def on_joints(self, message: JointState) -> None:
         values = []
         for index, position in enumerate(message.position[:6]):
             name = message.name[index] if index < len(message.name) else f"joint_{index + 1}"
             values.append({"name": name, "degrees": round(math.degrees(position), 1)})
         self.data["joints"] = {"available": bool(values), "values": values}
+        degrees = [float(entry["degrees"]) for entry in values]
+        if len(degrees) >= 6 and len(self.previous_joints) >= 6:
+            deltas = [abs(value - previous) for value, previous in zip(degrees, self.previous_joints)]
+            # The last servo is the gripper.  It gets a distinct expression;
+            # other large arm movement reads as a reach toward a target.
+            if deltas[5] >= 2.5:
+                TelemetryNode.set_activity(self, "gripping", 1.8)
+            elif max(deltas[:5]) >= 1.5:
+                TelemetryNode.set_activity(self, "reaching", 1.3)
+        self.previous_joints = degrees
         self.touch()
 
     def on_odometry(self, message: Odometry) -> None:
@@ -205,15 +253,29 @@ class TelemetryNode(Node):
             "speaking_until": now + duration,
         }
         self.add_event("TTS", text, "speech", now)
+        cue = classify_activity(text, "speech")
+        if cue:
+            TelemetryNode.set_activity(self, *cue, now=now)
         self.touch()
 
     def on_rosout(self, message: Log) -> None:
         severity = int(message.level)
+        source = str(message.name or "ROS").strip("/") or "ROS"
+        # Keep ordinary INFO chatter out of the visible message console, but
+        # still let meaningful perception/action progress animate the Eyes.
+        # This is what makes logs such as “searching for box” responsive even
+        # when their ROS logger correctly uses INFO severity.
         if severity < 30:
+            cue = classify_activity(message.msg, "info")
+            if cue:
+                TelemetryNode.set_activity(self, *cue)
+                self.touch()
             return
         level = "fatal" if severity >= 50 else "error" if severity >= 40 else "warning"
-        source = str(message.name or "ROS").strip("/") or "ROS"
         self.add_event(source, message.msg, level)
+        cue = classify_activity(message.msg, level)
+        if cue:
+            TelemetryNode.set_activity(self, *cue)
         self.touch()
 
     def on_mood(self, message: String) -> None:
@@ -283,6 +345,7 @@ class TelemetryNode(Node):
         speech = self.data.get("speech", {})
         if isinstance(speech, dict):
             speech["speaking"] = time.time() < float(speech.get("speaking_until", 0))
+        self.refresh_activity()
         self.data["collector_alive"] = time.time()
         try:
             descriptor, temporary = tempfile.mkstemp(prefix="m3-telemetry-", dir="/tmp")

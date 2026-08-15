@@ -3,6 +3,7 @@ import QtQuick 2.15
 Item {
     id: face
     property string mood: "awake"
+    property string activity: "idle"
     property real turnRate: 0
     property bool performanceMode: false
     property real gazeOffset: 0
@@ -12,11 +13,15 @@ Item {
     property bool sleeping: mood === "sleeping"
     property real eyeHeight: ((blinking || sleeping) ? height * .055
         : mood === "tired" ? height * .24
+        : mood === "found" ? height * .45
+        : mood === "gripping" ? height * .29
+        : mood === "searching" ? height * .31
         : mood === "happy" ? height * .30
         : height * .39) * scaleVariation
     property real eyeY: (height - eyeHeight) / 2
-    property real rotationLeft: mood === "angry" ? 10 : mood === "tired" ? -5 : 0
-    property real rotationRight: mood === "angry" ? -10 : mood === "tired" ? 5 : 0
+    property real rotationLeft: mood === "alert" || mood === "angry" ? 13 : mood === "tired" ? -5 : mood === "searching" ? -3 : 0
+    property real rotationRight: mood === "alert" || mood === "angry" ? -13 : mood === "tired" ? 5 : mood === "searching" ? 3 : 0
+    property color eyeColor: mood === "alert" ? "#ff5968" : mood === "found" ? "#79f2ae" : mood === "gripping" ? "#b685ff" : "#62bff4"
 
     function clamp(value, minimum, maximum) { return Math.max(minimum, Math.min(maximum, value)) }
     function blink() {
@@ -72,7 +77,7 @@ Item {
         id: leftEye
         width: face.width * .285 * face.scaleVariation; height: face.eyeHeight
         x: face.width * .18 + face.gazeOffset - (width - face.width * .285) / 2; y: face.eyeY
-        radius: height * .42; color: "#62bff4"; rotation: face.rotationLeft
+        radius: height * .42; color: face.eyeColor; rotation: face.rotationLeft
         Behavior on x { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
         Behavior on y { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
         Behavior on height { NumberAnimation { duration: 115; easing.type: Easing.OutQuad } }
@@ -83,7 +88,7 @@ Item {
         id: rightEye
         width: face.width * .285 * face.scaleVariation; height: face.eyeHeight
         x: face.width * .535 + face.gazeOffset - (width - face.width * .285) / 2; y: face.eyeY
-        radius: height * .42; color: "#62bff4"; rotation: face.rotationRight
+        radius: height * .42; color: face.eyeColor; rotation: face.rotationRight
         Behavior on x { NumberAnimation { duration: 300; easing.type: Easing.OutCubic } }
         Behavior on y { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
         Behavior on height { NumberAnimation { duration: 115; easing.type: Easing.OutQuad } }

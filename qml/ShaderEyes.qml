@@ -24,13 +24,19 @@ ApplicationWindow {
     property bool speaking: false
     property real turnRate: 0
     property string mood: "awake"
+    property string activity: "idle"
+    property string activityLabel: "READY"
     property real expressionHeight: blinking ? .055
         : mood === "tired" ? .27
-        : mood === "happy" || mood === "command" || mood === "moving" || mood === "speaking" ? .33
+        : mood === "alert" ? .25
+        : mood === "searching" ? .31
+        : mood === "found" ? .45
+        : mood === "gripping" ? .29
+        : mood === "reaching" || mood === "happy" || mood === "command" || mood === "moving" || mood === "speaking" ? .33
         : mood === "low" ? .22 : .39
-    property real leftTilt: pinchAngry || mood === "angry" ? 10 : mood === "tired" ? -8 : 0
-    property real rightTilt: pinchAngry || mood === "angry" ? -10 : mood === "tired" ? 8 : 0
-    property color eyeColor: mood === "low" ? "#efb84a" : "#72caff"
+    property real leftTilt: recentPinches >= 5 || mood === "alert" || mood === "angry" ? 15 : pinchAngry ? 9 : mood === "tired" ? -8 : mood === "searching" ? -3 : 0
+    property real rightTilt: recentPinches >= 5 || mood === "alert" || mood === "angry" ? -15 : pinchAngry ? -9 : mood === "tired" ? 8 : mood === "searching" ? 3 : 0
+    property color eyeColor: mood === "alert" || recentPinches >= 5 ? "#ff4259" : pinchAngry ? "#ff944d" : mood === "found" ? "#79f2ae" : mood === "low" ? "#efb84a" : "#72caff"
     Shortcut { sequence: "F2"; onActivated: eyes.returnToStatus() }
     Timer { interval: 16; running: true; repeat: true; onTriggered: eyes.shaderTime += .016 }
 
@@ -87,19 +93,26 @@ ApplicationWindow {
                 var motion = telemetry.motion || ({})
                 var battery = telemetry.battery || ({})
                 var moodMessage = telemetry.mood || ({})
+                var activityMessage = telemetry.activity || ({})
                 var system = data.system || ({})
                 eyes.turnRate = Number(motion.angular_dps || 0)
                 eyes.speaking = Boolean((telemetry.speech || {}).speaking)
                 if (battery.available && isFinite(Number(battery.percent))) eyes.batteryPercent = eyes.clamp(Number(battery.percent), 0, 100)
-                if (!(data.ros || {}).online) eyes.mood = "tired"
+                eyes.activity = String(activityMessage.state || "idle")
+                eyes.activityLabel = String(activityMessage.label || "READY")
+                if (eyes.recentPinches >= 3) eyes.mood = "angry"
+                else if (eyes.activity === "alert") eyes.mood = "alert"
+                else if (!(data.ros || {}).online) eyes.mood = "tired"
                 else if (eyes.speaking) eyes.mood = "speaking"
                 else if (battery.available && Number(battery.percent) <= 15) eyes.mood = "low"
                 else if (Number(system.temperature || 0) >= 75) eyes.mood = "tired"
+                else if (["gripping", "found", "searching", "reaching"].indexOf(eyes.activity) >= 0) eyes.mood = eyes.activity
                 else if (Math.abs(Number(motion.linear_mps || 0)) > .02 || Math.abs(eyes.turnRate) > 2) eyes.mood = "moving"
                 else if ((telemetry.command || {}).active) eyes.mood = "command"
                 else if (moodMessage.available && ["happy", "tired", "angry"].indexOf(String(moodMessage.name)) >= 0) eyes.mood = String(moodMessage.name)
                 else eyes.mood = "awake"
-                if (Math.abs(eyes.turnRate) > .1) eyes.gazeX = eyes.clamp(eyes.turnRate * 1.6, -screenSource.width * .05, screenSource.width * .05)
+                if (eyes.mood === "searching") eyes.gazeX = (Math.random() * 2 - 1) * screenSource.width * .045
+                else if (Math.abs(eyes.turnRate) > .1) eyes.gazeX = eyes.clamp(eyes.turnRate * 1.6, -screenSource.width * .05, screenSource.width * .05)
             } catch (_) {}
         }
         xhr.open("GET", "http://127.0.0.1:8765/api/status")
@@ -113,7 +126,7 @@ ApplicationWindow {
     Timer { id: leftPinchEnd; interval: 260; onTriggered: eyes.leftPinched = false }
     Timer { id: rightPinchEnd; interval: 260; onTriggered: eyes.rightPinched = false }
     Timer { id: pinchWindow; interval: 3200; onTriggered: eyes.recentPinches = 0 }
-    Timer { id: angerEnd; interval: 2600; onTriggered: { eyes.pinchAngry = false; eyes.recentPinches = 0 } }
+    Timer { id: angerEnd; interval: 4200; onTriggered: { eyes.pinchAngry = false; eyes.recentPinches = 0 } }
     Timer { id: gazeHome; interval: 900; onTriggered: { if (Math.abs(eyes.turnRate) < .1) eyes.gazeX = 0 } }
     Timer { id: scaleHome; interval: 820; onTriggered: eyes.eyeScale = 1.0 }
 
@@ -158,6 +171,11 @@ ApplicationWindow {
             x: screenSource.x; y: screenSource.y; width: screenSource.width; height: screenSource.height
             property real time: eyes.shaderTime
             fragmentShader: "\n                varying highp vec2 qt_TexCoord0;\n                uniform lowp float qt_Opacity;\n                uniform highp float time;\n                highp float hash(highp vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n                void main() {\n                  highp vec2 uv = qt_TexCoord0;\n                  highp vec2 c = uv - vec2(.5);\n                  highp float vignette = 1.0 - .34 * dot(c, c);\n                  lowp float grain = (hash(floor(uv * vec2(900.0, 510.0) + vec2(time * 52.0, 0.0))) - .5) * .055;\n                  lowp float scan = (.5 + .5 * sin(uv.y * 950.0 + time * 9.0)) * .052;\n                  highp float sweepY = fract(time * .055);\n                  lowp float roll = smoothstep(.075, .0, abs(uv.y - sweepY)) * .095;\n                  lowp float intensity = max(.0, grain + scan + roll);\n                  gl_FragColor = vec4(vec3(.10, .62, 1.0) * intensity, intensity * vignette) * qt_Opacity;\n                }"
+        }
+        Text {
+            anchors.horizontalCenter: screenSource.horizontalCenter; y: screenSource.y + screenSource.height * .83
+            text: eyes.eyesSleeping ? "SLEEPING" : (eyes.recentPinches >= 5 ? "HEY! THAT TICKLES" : eyes.activityLabel)
+            color: eyes.eyeColor; opacity: eyes.eyesSleeping ? .45 : .78; font.pixelSize: 15; font.bold: true; font.letterSpacing: 2
         }
         ShaderEffect {
             x: screenSource.x; y: screenSource.y; width: screenSource.width; height: screenSource.height

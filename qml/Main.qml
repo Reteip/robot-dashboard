@@ -38,15 +38,29 @@ ApplicationWindow {
 
     function request(path, method, body, callback) {
         var xhr = new XMLHttpRequest()
+        var finished = false
+        function finish(data, error) {
+            if (finished) return
+            finished = true
+            callback(data, error)
+        }
         xhr.onreadystatechange = function() {
             if (xhr.readyState !== XMLHttpRequest.DONE) return
             if (xhr.status >= 200 && xhr.status < 300) {
                 var result = ({})
                 try { result = JSON.parse(xhr.responseText) } catch (_) {}
-                callback(result, "")
-            } else callback(null, "HTTP " + xhr.status)
+                finish(result, "")
+            } else finish(null, "HTTP " + xhr.status)
         }
+        xhr.onerror = function() { finish(null, "Local dashboard API unavailable") }
+        xhr.ontimeout = function() { finish(null, "Local dashboard API timed out") }
         xhr.open(method || "GET", "http://127.0.0.1:8765" + path)
+        // Motion-critical stops first publish zero velocity and then allow the
+        // ROS process group a graceful exit. Keep ordinary telemetry requests
+        // quick, but wait long enough for service actions to report their real
+        // result instead of showing a false timeout while Stop is succeeding.
+        var serviceActionRequest = method === "POST" && path.indexOf("/api/services/") === 0
+        xhr.timeout = serviceActionRequest ? 15000 : 4000
         if (body !== undefined) xhr.setRequestHeader("Content-Type", "application/json")
         xhr.send(body === undefined ? null : JSON.stringify(body))
     }
@@ -76,13 +90,16 @@ ApplicationWindow {
         var speech = telemetryData.speech || ({})
         var command = telemetryData.command || ({})
         var mood = telemetryData.mood || ({})
+        var activity = telemetryData.activity || ({})
         var battery = telemetryData.battery || ({})
         var temperature = Number((data.system || {}).temperature || 0)
+        if (activity.state === "alert") return "alert"
         if (!(data.ros || {}).online) return "offline"
         if (speech.speaking && speech.text) return "speaking"
         if (battery.available && Number(battery.percent) <= 15) return "tired"
         if (temperature >= 75) return "tired"
         if (Math.abs(Number(motion.linear_mps || 0)) > .02 || Math.abs(Number(motion.angular_dps || 0)) > 2) return "moving"
+        if (["gripping", "found", "searching", "reaching"].indexOf(String(activity.state)) >= 0) return String(activity.state)
         if (command.active) return "command"
         if (mood.available && ["happy", "tired", "angry"].indexOf(String(mood.name)) >= 0) return String(mood.name)
         return "awake"
@@ -216,7 +233,7 @@ ApplicationWindow {
                     width: crtStage.width * .9135; height: crtStage.height * .704
                     clip: true
                     Image { anchors.fill: parent; source: "../assets/crt-screen-texture.png"; fillMode: Image.Stretch; smooth: true }
-                    EyesFace { anchors.fill: parent; mood: app.eyesSleeping ? "sleeping" : app.eyeMood; turnRate: Number(app.value("telemetry.motion.angular_dps", 0)); performanceMode: false }
+                    EyesFace { anchors.fill: parent; mood: app.eyesSleeping ? "sleeping" : app.eyeMood; activity: String(app.value("telemetry.activity.state", "idle")); turnRate: Number(app.value("telemetry.motion.angular_dps", 0)); performanceMode: false }
                     // One raster treatment spans the entire CRT display;
                     // neither eye owns a glow, scanline, or pixel background.
                     Repeater {
