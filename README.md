@@ -1,90 +1,108 @@
 # KruitbosRos Dashboard
 
-A fullscreen, touch-friendly status and expression dashboard for the KruitbosRos Yahboom ROS 2 robot. It runs locally on the Jetson using GTK 3 and WebKit2, reads ROS 2 telemetry, INA3221 power data, `tegrastats`, and Linux network information.
+A fullscreen native Qt Quick dashboard for the KruitbosRos Yahboom ROS 2
+robot. It runs locally on the Jetson and combines robot control, mapping,
+navigation, diagnostics, telemetry history, and animated robot eyes.
 
 ## Features
 
-- Animated, pupil-free blue robot eyes with touch blinks and activity-driven expressions
-- Awake, speaking, moving, bored, sleeping, low-power, thermal, and offline states
-- Live arm joints, end-effector pose, base motion, and robot battery
-- Jetson CPU, GPU, memory, storage, thermals, input power, and rail power
-- Rolling 30-minute graphs backed by SQLite for battery voltage, Jetson utilization, thermals, and input power
-- Five-second history retained for 30 days, then hourly averages retained for three years
-- Ethernet, Wi-Fi, IP, SSID, signal, ROS graph, and uptime information
-- Three large touch targets: **Eyes**, **Robot Status**, and **Services**
-- Fixed fullscreen layout with no scrolling
-- One-screen robot-service overview with large Start/Stop controls and a fullscreen diagnostic view
+- Native QML touchscreen with Eyes, Robot Status, and Services views
+- Keyboard and USB gamepad control with exclusive ownership and safe stopping
+- Live arm, end-effector, base-motion, battery, Jetson, network, and ROS data
+- SQLite-backed 30-minute charts and long-term telemetry retention
+- Slam Toolbox map recording, visible occupancy-grid preview, and raster saving
+- Nav2/AMCL navigation with robot pose, planned path, goals, ordered waypoints,
+  progress feedback, cancellation, and a persistent target/route library
+- Independent process groups, health checks, logs, conflicts, and autostart
+- Zero-velocity publication before motion-critical services stop
+
+## Install on a robot
+
+```sh
+git clone YOUR_REPOSITORY_URL ~/robot-dashboard
+cd ~/robot-dashboard
+./install-dashboard.sh --install-system-deps
+sudo loginctl enable-linger "$USER"
+./verify-installation.sh
+```
+
+The installer is idempotent. It validates the M3 Pro and micro-ROS overlays,
+installs the QML runtime, user service, desktop launcher and icon, creates the
+private state and map directories, removes obsolete dashboard unit/state files,
+and enables the manager. It does not modify the robot ROS workspace.
+
+Defaults are `~/M3Pro_ws`, `~/mircoROS_agent`,
+`~/joy_control/start_joy_controller.py`, and `~/map/latest`. Override them with
+`M3_ROBOT_WS`, `M3_ROS_ENV`, `M3_MICROROS_WS`, `M3_JOY_CONTROL`,
+`M3_MAP_OUTPUT`, `M3_NAVIGATION_LIBRARY`, `M3_ASR_LIB_DIR`, or `M3_ROADNET`
+before installation. Values
+are persisted in `~/.config/m3pro-dashboard.env`.
+
+Cartographer and RTAB-Map are optional. Missing optional packages appear as
+unavailable without affecting Slam Toolbox or Nav2. Nav2 requires both the YAML
+and PGM files at the configured map prefix.
+
+Use `./install-dashboard.sh --no-start` to install without starting immediately.
+Run `./verify-installation.sh` for a read-only installation audit.
+
+## Start
+
+```sh
+~/robot-dashboard/launch-dashboard.sh
+```
+
+The lingering `robot-service-manager.service` owns the controller link,
+telemetry collector, local API, native QML kiosk, and every robot process
+started from Services. Controller, Telemetry, Dashboard API, and Kiosk start at
+boot. Logs and private manager state live in
+`~/.local/state/m3pro/services`.
+
+The unit uses `NoNewPrivileges=yes` and `UMask=0077`. It needs access to ROS,
+X11, NetworkManager, robot devices, and the shared `/tmp` telemetry cache.
+
+## Mapping and navigation
+
+1. Start Camera & LiDAR, Odometry, and Model & Static TF.
+2. Open Mapping, start Slam Toolbox, drive the robot, and save the raster map.
+3. Stop mapping and start Navigation. Nav2 loads the configured `latest.yaml`.
+4. Select **SET START**, then tap or drag from the robot's real position. A
+   drag sets its heading, matching RViz's 2D Pose Estimate behavior.
+5. Select **SEND GOAL** and tap/drag a destination for single-point navigation.
+   Wait for **LOCALIZED** before sending motion. The map shows the robot (`R`),
+   selected target (`G`), Nav2's global path in cyan, and its live local path
+   in amber. Targets and routes are rejected before localization rather than
+   being passed to Nav2 in an invalid state.
+6. For multi-point navigation, select **ADD WAYPOINT** and place the ordered
+   stops. Use **UNDO** or **CLEAR**, then **RUN ROUTE**. Numbered markers show
+   visit order and arrows show the requested heading at each stop.
+7. **CANCEL** cancels single goals, waypoint routes, and through-pose actions,
+   then publishes zero velocity.
+8. Enter a name and use **SAVE TARGET** or **SAVE ROUTE** to keep frequently
+   used destinations. Select a saved item and choose **LOAD**, then explicitly
+   press **TARGET** or **RUN ROUTE** to start motion. The library defaults to
+   `~/.local/state/m3pro/navigation-library.json` and survives dashboard updates.
+
+Selecting a new target while another target or route is active first cancels
+all supported Nav2 actions. This prevents a waypoint follower and direct goal
+from competing for the controller. Success, cancellation, failure, remaining
+distance, recovery count, and current waypoint come from the live Nav2 action
+status/feedback interfaces; terminal states automatically return to ready.
+
+Map saving creates `latest.yaml` and `latest.pgm`. Copy both files when moving a
+map to another robot.
 
 ## RoboEyes-compatible moods
 
-The face supports the four core [FluxGarage RoboEyes](https://github.com/FluxGarage/RoboEyes)
-moods plus its main one-shot animations. Persistent moods remain active until
-`default` is published; Angry is never selected randomly.
-
-| ROS `/robot_mood` value | Behavior |
-| --- | --- |
-| `default` | Neutral rounded eyes, auto-blink, idle gaze and edge curiosity |
-| `happy` | Raised, smiling lower eyelids |
-| `tired` | Drooping outer eyelids |
-| `angry` | Inward-sloping eyelids; explicit command only |
-| `laugh` | One-shot happy vertical shake |
-| `confused` | One-shot horizontal shake |
-| `blink` | One-shot two-eye blink |
-
-For example:
+Publish `default`, `happy`, `tired`, `angry`, `laugh`, `confused`, or `blink` on
+`/robot_mood`, for example:
 
 ```sh
 ros2 topic pub --once /robot_mood std_msgs/msg/String "{data: happy}"
 ```
 
-## Start
-
-```sh
-sh /home/jetson/robot-dashboard/launch-dashboard.sh
-```
-
-The installed lingering user service `robot-service-manager.service` owns the
-controller link, ROS telemetry collector, local status server, and fullscreen
-kiosk. Controller, Telemetry, Dashboard API, and Kiosk are configured to start
-at boot. Telemetry therefore records a SQLite sample every five seconds even
-when the kiosk is closed. `robot-dashboard-collector.service` is retained only
-as a disabled legacy fallback; do not enable both units at the same time.
-
-## Service control
-
-The Services screen controls a separate localhost-only process manager. The
-manager continues running when the kiosk or dashboard server is closed, writes
-one persistent log per process under `~/.local/state/m3pro/services`, and only
-executes commands from its fixed catalog. Its private 256-bit API token is stored
-with mode `0600`; the browser can only reach it through the local dashboard API.
-
-The overview contains five core bundles, six intelligence services, mapping and
-navigation modes, and four system services. Tap any row to open its full-screen
-diagnostic view with dependencies, ROS nodes/topics and measured rates, process
-ownership/PID/uptime, recent output, Restart, and Start on boot. Bundled rows
-expose individual child controls for Camera and LiDAR, Model/TF and AprilTag,
-tracking/point-cloud/waste vision, and arm kinematics/common services.
-
-Mapping choices (GMapping, Cartographer, Slam Toolbox, and RTAB-Map) and
-localization/navigation choices are mutually exclusive. Motion-critical stops
-publish a zero velocity command before terminating the process group. **Stop
-robot stack** requires confirmation and deliberately keeps telemetry, the API,
-and the visible kiosk alive so the failure can still be diagnosed.
-
-The user service definition is `robot-service-manager.service`. Once installed,
-enable persistent startup with:
-
-```sh
-systemctl --user enable --now robot-service-manager.service
-```
-
-The unit uses `NoNewPrivileges=yes` and a private `UMask=0077`. It deliberately
-does not use broad filesystem or network namespaces because it must access ROS,
-the local touchscreen/X11 session, NetworkManager, serial robot devices, and
-the shared `/tmp` telemetry cache.
-
-`M3Pro_ws/startup/start-robot.sh` now starts the manager and requests the
-Standard profile instead of opening many terminal-owned launch processes.
+`F1`, `F2`, and `F3` open Eyes, Robot Status, and Services. The Eyes entry uses
+a separate GPU-rendered QML window; Status and Services use the software scene
+graph so they remain visible through GNOME Remote Desktop/VNC.
 
 ## Test
 
@@ -92,93 +110,19 @@ Standard profile instead of opening many terminal-owned launch processes.
 ./run-tests.sh
 ```
 
-The suite checks backend parsers and telemetry math, frontend DOM contracts, eye-centering invariants, expression coverage, JavaScript behavior, cache versions, and launcher syntax.
-
-With a desktop display available, run the real WebKit geometry probe as well:
-
-```sh
-RUN_VISUAL_TESTS=1 ./run-tests.sh
-```
-
-It renders at 1920×1080 and verifies the eye pair's pixel center, equal sizing, viewport bounds, status-card bounds, and no-scroll behavior.
-
-For CRT overlay, asset regeneration, screenshot/visual-probe expectations, and the manual Eyes-view checklist, see [docs/visual-testing.md](docs/visual-testing.md).
+The suite checks backend parsers, telemetry and map math, service safety,
+portable installation contracts, QML structure, and launcher syntax.
 
 ## Architecture
 
-- `index.html` — dashboard structure
-- `styles.css` — dashboard and status layout
-- `eyes.css` — canonical eye geometry, lighting, and animation system
-- `app.js` — interaction, expressions, and live UI updates
-- `server.py` — local API for system, power, network, ROS status, and authenticated service-manager proxy
-- `service_manager.py` — independent process groups, health checks, conflicts, autostart and logs
-- `services.css` — one-screen service controls and fullscreen diagnostic layout
-- `data/telemetry.sqlite3` — automatically created persistent telemetry history (ignored by Git)
-- `telemetry.py` — ROS 2 telemetry collector
-- `kiosk.py` — GTK/WebKit fullscreen shell
-- `launch-dashboard.sh` — startup orchestration
-- `run-background-collector.sh` — legacy headless collector runner
-- `robot-dashboard-collector.service` — disabled legacy collector unit
-- `robot-service-manager.service` — enabled independent boot/service manager unit
-
-## Publishing later
-
-The directory is an independent Git repository. Add your online repository when ready:
-
-```sh
-git remote add origin YOUR_REPOSITORY_URL
-git push -u origin main
-```
-
-Choose and add a license before making the repository public.
-# Dashboard frontends
-
-The dashboard backend is shared by two kiosk frontends:
-
-- `web` — the established GTK/WebKit touchscreen dashboard (default and recovery frontend).
-- `qml` — the native Qt Quick/QML touchscreen dashboard, designed for lower visual overhead during camera, vision and arm workloads.
-
-Both use the same telemetry collector, SQLite history, local dashboard API and robot service manager. Only one kiosk frontend runs at a time.
-
-The QML frontend is in `qml/` and is launched by `qml-kiosk.sh`. It preserves
-the three-screen touchscreen flow: a full-frame Eyes CRT display, Robot Status
-with the same live system/battery/power information and SQLite-backed 30-minute
-trends, and Services with start/stop actions plus a full diagnostic-output
-dialog. It reuses the CRT frame, control sprites and screen texture from
-`assets/`.
-
-For responsive operation during robot work, its rich CRT effects are native Qt
-Quick properties only: layered eye phosphor spill, display-wide raster lines,
-phosphor pulse, and an electron-beam sweep. There are no shaders, filters, or
-per-frame script loops. When CPU or memory crosses the performance threshold,
-nonessential eye motion and the phosphor pulse are reduced. `measure-frontend.sh` is an optional manual
-snapshot command; it is not started by the dashboard or any service.
-
-`qml-kiosk.sh` uses Qt's software scene-graph backend by default. This avoids a
-black GNOME Remote Desktop/VNC image caused by direct Qt GL rendering, while
-still keeping the local 7-inch panel and remote desktop in sync.
-
-When the QML kiosk has keyboard focus, `F1`, `F2`, and `F3` open Eyes, Robot
-Status, and Services respectively. `F2` is the quick recovery shortcut for the
-plain Status overview.
-
-The Eyes entry opens a separate GPU-rendered shader window for richer bloom,
-curvature, flicker and scanlines. The underlying Status/Services QML window
-continues using the VNC-visible software renderer. While shader Eyes is open,
-the VNC image may be black; press `F2` (or tap the physical `[|||]` control) to
-close it and return to the VNC-visible Robot Status screen.
-
-To switch from the Services API, send `{"frontend":"qml"}` or `{"frontend":"web"}` to `POST /api/frontend`. The manager stops only the visible kiosk, persists the selection in `~/.local/state/m3pro/services/frontend.json`, and starts the selected frontend. Robot services continue uninterrupted. The GNOME launcher always starts the selected frontend.
-
-WebKit rollback is always available:
-
-```bash
-curl -X POST http://127.0.0.1:8765/api/frontend \
-  -H 'Content-Type: application/json' --data '{"frontend":"web"}'
-```
-
-The Qt frontend requires the Ubuntu package `qmlscene` in addition to the installed QML modules:
-
-```bash
-sudo apt-get install qmlscene
-```
+- `qml/` — native touchscreen UI and map/navigation controls
+- `assets/` — CRT frame and control sprites used by QML
+- `server.py` — localhost telemetry, history, map, navigation, and control API
+- `service_manager.py` — fixed service catalog, process ownership, safety, logs
+- `telemetry.py` — ROS telemetry and occupancy-map collector
+- `robot-service-manager.service` — boot-managed user service
+- `run-service-manager.sh` — login-independent ROS environment launcher
+- `install-dashboard.sh` — repeatable dependency check and installation
+- `verify-installation.sh` — read-only installed-robot audit
+- `launch-dashboard.sh` — desktop entry point for the manager-owned QML kiosk
+- `measure-frontend.sh` — optional native kiosk CPU measurement

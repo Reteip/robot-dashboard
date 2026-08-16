@@ -6,16 +6,21 @@ from __future__ import annotations
 import json
 import math
 import os
+import struct
 import tempfile
 import time
+import zlib
 from collections import deque
 from pathlib import Path
 
 import rclpy
+from action_msgs.msg import GoalStatus, GoalStatusArray
 from geometry_msgs.msg import TransformStamped, Twist
-from nav_msgs.msg import Odometry
+from nav2_msgs.action import FollowWaypoints, NavigateToPose
+from nav_msgs.msg import OccupancyGrid, Odometry, Path as NavigationPath
 from rclpy.duration import Duration
 from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rcl_interfaces.msg import Log
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float32, String
@@ -23,6 +28,38 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 
 CACHE = Path(os.environ.get("M3_TELEMETRY_CACHE", "/tmp/m3-dashboard-telemetry.json"))
+MAP_IMAGE = Path(os.environ.get("M3_MAP_IMAGE", "/tmp/m3-dashboard-map.png"))
+
+
+def occupancy_grid_png(values: list[int], width: int, height: int, max_dimension: int = 640) -> tuple[bytes, int, int]:
+    """Render a ROS occupancy grid as a compact, display-oriented RGB PNG."""
+    if width <= 0 or height <= 0 or len(values) < width * height:
+        raise ValueError("Invalid occupancy grid dimensions")
+    stride = max(1, math.ceil(max(width, height) / max_dimension))
+    output_width = math.ceil(width / stride)
+    output_height = math.ceil(height / stride)
+    rows = bytearray()
+    for output_y in range(output_height):
+        # ROS grids start at the lower-left; image rows start at the top-left.
+        source_y = height - 1 - min(height - 1, output_y * stride)
+        rows.append(0)  # PNG filter: None
+        for output_x in range(output_width):
+            value = int(values[source_y * width + min(width - 1, output_x * stride)])
+            if value < 0:
+                color = (8, 25, 37)
+            elif value >= 65:
+                color = (18, 65, 88)
+            else:
+                shade = max(112, 236 - value * 2)
+                color = (shade, min(246, shade + 10), min(252, shade + 16))
+            rows.extend(color)
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
+
+    header = struct.pack(">IIBBBBB", output_width, output_height, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b"")
+    return png, output_width, output_height
 
 # These are deliberately broad and conservative.  They turn the status text
 # emitted by the existing robot stack into short-lived display cues; no new ROS
@@ -109,7 +146,7 @@ class TelemetryNode(Node):
     def __init__(self) -> None:
         super().__init__("m3_dashboard_telemetry")
         self.data: dict[str, object] = {
-            "collector_version": 8,
+            "collector_version": 10,
             "updated": 0,
             "joints": {"available": False, "values": []},
             "end_effector": {"available": False, "frame": "arm5"},
@@ -119,6 +156,15 @@ class TelemetryNode(Node):
                 "active": False, "linear_x": 0.0, "linear_y": 0.0, "angular_z": 0.0,
             },
             "battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
+            "map": {"available": False, "sequence": 0},
+            "map_pose": {"available": False},
+            "navigation": {
+                "available": False, "state": "idle", "label": "IDLE",
+                "action": "", "current_waypoint": 0, "distance_remaining_m": None,
+                "estimated_seconds": None, "recoveries": 0, "updated": 0,
+            },
+            "navigation_path": {"available": False, "sequence": 0, "points": []},
+            "navigation_local_path": {"available": False, "sequence": 0, "points": []},
             "speech": {"available": True, "text": "", "speaking": False, "started": 0},
             "mood": {"available": False, "name": "default", "sequence": 0, "received": 0},
             "activity": {"state": "idle", "label": "READY", "sequence": 0, "until": 0},
@@ -131,6 +177,23 @@ class TelemetryNode(Node):
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.create_subscription(JointState, "/arm_status/arm_joint", self.on_joints, 10)
         self.create_subscription(Odometry, "/odom_raw", self.on_odometry, 10)
+        # Map servers publish the occupancy grid as transient-local data,
+        # commonly only once after activation. Matching that durability lets
+        # the dashboard receive the saved map even when telemetry started
+        # before Nav2 (or reconnects after the map was published).
+        map_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST,
+            depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.create_subscription(OccupancyGrid, "/map", self.on_map, map_qos)
+        self.create_subscription(NavigationPath, "/plan", self.on_navigation_path, 10)
+        self.create_subscription(NavigationPath, "/local_plan", self.on_navigation_local_path, 10)
+        self.create_subscription(GoalStatusArray, "/navigate_to_pose/_action/status", lambda message: self.on_navigation_status(message, "goal"), 10)
+        self.create_subscription(GoalStatusArray, "/follow_waypoints/_action/status", lambda message: self.on_navigation_status(message, "waypoints"), 10)
+        self.create_subscription(NavigateToPose.Impl.FeedbackMessage, "/navigate_to_pose/_action/feedback", self.on_goal_feedback, 10)
+        self.create_subscription(FollowWaypoints.Impl.FeedbackMessage, "/follow_waypoints/_action/feedback", self.on_waypoint_feedback, 10)
         self.create_subscription(Twist, "/cmd_vel", self.on_command, 10)
         self.create_subscription(Float32, "/battery", self.on_battery, 10)
         self.create_subscription(String, "/tts", self.on_speech, 10)
@@ -192,6 +255,24 @@ class TelemetryNode(Node):
         if isinstance(activity, dict) and time.time() >= float(activity.get("until", 0)):
             self.data["activity"] = {**activity, "state": "idle", "label": "READY", "until": 0}
 
+    def refresh_navigation(self) -> None:
+        navigation = self.data.get("navigation", {})
+        if not isinstance(navigation, dict) or not navigation.get("available"):
+            return
+        age = time.time() - float(navigation.get("updated", 0))
+        state = str(navigation.get("state", "idle"))
+        if state in ("succeeded", "canceled", "failed") and age >= 15:
+            self.data["navigation"] = {
+                **navigation, "state": "idle", "label": "READY FOR TARGET",
+                "action": "", "distance_remaining_m": None,
+                "estimated_seconds": None, "updated": round(time.time(), 3),
+            }
+        elif state in ("accepted", "navigating", "canceling") and age >= 6:
+            self.data["navigation"] = {
+                **navigation, "available": False, "state": "unknown",
+                "label": "NAVIGATION STATUS LOST", "updated": round(time.time(), 3),
+            }
+
     def on_joints(self, message: JointState) -> None:
         values = []
         for index, position in enumerate(message.position[:6]):
@@ -218,6 +299,143 @@ class TelemetryNode(Node):
             "linear_x": round(twist.linear.x, 3),
             "linear_y": round(twist.linear.y, 3),
             "angular_dps": round(math.degrees(twist.angular.z), 1),
+        }
+        self.touch()
+
+    def on_map(self, message: OccupancyGrid) -> None:
+        width, height = int(message.info.width), int(message.info.height)
+        try:
+            png, image_width, image_height = occupancy_grid_png(message.data, width, height)
+            descriptor, temporary = tempfile.mkstemp(prefix="m3-map-", suffix=".png", dir=str(MAP_IMAGE.parent))
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(png)
+            os.replace(temporary, MAP_IMAGE)
+        except (OSError, ValueError) as error:
+            self.get_logger().warning(f"Could not render occupancy map: {error}")
+            return
+        previous = self.data.get("map", {})
+        sequence = int(previous.get("sequence", 0)) + 1 if isinstance(previous, dict) else 1
+        self.data["map"] = {
+            "available": True,
+            "sequence": sequence,
+            "received": round(time.time(), 3),
+            "frame": str(message.header.frame_id or "map"),
+            "width": width,
+            "height": height,
+            "image_width": image_width,
+            "image_height": image_height,
+            "resolution_m": round(float(message.info.resolution), 4),
+            "size_m": [round(width * float(message.info.resolution), 2), round(height * float(message.info.resolution), 2)],
+            "origin": [
+                round(float(message.info.origin.position.x), 4),
+                round(float(message.info.origin.position.y), 4),
+                round(math.radians(quaternion_to_euler(
+                    message.info.origin.orientation.x, message.info.origin.orientation.y,
+                    message.info.origin.orientation.z, message.info.origin.orientation.w,
+                )[2]), 6),
+            ],
+        }
+        self.touch()
+
+    def on_navigation_path(self, message: NavigationPath) -> None:
+        TelemetryNode.store_navigation_path(self, message, "navigation_path")
+
+    def on_navigation_local_path(self, message: NavigationPath) -> None:
+        TelemetryNode.store_navigation_path(self, message, "navigation_local_path")
+
+    def store_navigation_path(self, message: NavigationPath, key: str) -> None:
+        poses = message.poses
+        # Long plans can contain thousands of controller-resolution poses. A
+        # bounded sample preserves the route shape without bloating the cache.
+        stride = max(1, math.ceil(len(poses) / 180))
+        source_frame = str(message.header.frame_id or "map").lstrip("/")
+        transform = None
+        if source_frame != "map":
+            try:
+                transform = self.tf_buffer.lookup_transform("map", source_frame, rclpy.time.Time())
+            except TransformException:
+                return
+
+        def map_point(item: object) -> list[float]:
+            x, y = float(item.pose.position.x), float(item.pose.position.y)
+            if transform is not None:
+                translation, rotation = transform.transform.translation, transform.transform.rotation
+                yaw = math.radians(quaternion_to_euler(rotation.x, rotation.y, rotation.z, rotation.w)[2])
+                x, y = (
+                    float(translation.x) + math.cos(yaw) * x - math.sin(yaw) * y,
+                    float(translation.y) + math.sin(yaw) * x + math.cos(yaw) * y,
+                )
+            return [round(x, 3), round(y, 3)]
+
+        points = [map_point(item) for item in poses[::stride]]
+        last_point = map_point(poses[-1]) if poses else None
+        if last_point is not None and (not points or points[-1] != last_point):
+            points.append(last_point)
+        previous = self.data.get(key, {})
+        sequence = int(previous.get("sequence", 0)) + 1 if isinstance(previous, dict) else 1
+        self.data[key] = {
+            "available": bool(points), "sequence": sequence,
+            "frame": "map", "source_frame": source_frame, "points": points,
+            "updated": round(time.time(), 3),
+        }
+        self.touch()
+
+    @staticmethod
+    def navigation_status_name(status: int) -> tuple[str, str]:
+        return {
+            GoalStatus.STATUS_ACCEPTED: ("accepted", "GOAL ACCEPTED"),
+            GoalStatus.STATUS_EXECUTING: ("navigating", "NAVIGATING"),
+            GoalStatus.STATUS_CANCELING: ("canceling", "CANCELING"),
+            GoalStatus.STATUS_SUCCEEDED: ("succeeded", "GOAL REACHED"),
+            GoalStatus.STATUS_CANCELED: ("canceled", "CANCELED"),
+            GoalStatus.STATUS_ABORTED: ("failed", "NAVIGATION FAILED"),
+        }.get(status, ("idle", "IDLE"))
+
+    def on_navigation_status(self, message: GoalStatusArray, action: str) -> None:
+        if not message.status_list:
+            return
+        # Prefer the most recent active goal, otherwise the last terminal goal.
+        active = [entry for entry in message.status_list if entry.status in (
+            GoalStatus.STATUS_ACCEPTED, GoalStatus.STATUS_EXECUTING, GoalStatus.STATUS_CANCELING,
+        )]
+        entry = (active or list(message.status_list))[-1]
+        state, label = self.navigation_status_name(int(entry.status))
+        previous = self.data.get("navigation", {})
+        self.data["navigation"] = {
+            **(previous if isinstance(previous, dict) else {}),
+            "available": True, "state": state, "label": label,
+            "action": action, "updated": round(time.time(), 3),
+        }
+        if state in ("succeeded", "canceled", "failed"):
+            for key in ("navigation_path", "navigation_local_path"):
+                previous_path = self.data.get(key, {})
+                self.data[key] = {
+                    "available": False,
+                    "sequence": int(previous_path.get("sequence", 0)) + 1 if isinstance(previous_path, dict) else 1,
+                    "points": [], "updated": round(time.time(), 3),
+                }
+        self.touch()
+
+    def on_goal_feedback(self, message: object) -> None:
+        feedback = message.feedback
+        remaining = feedback.estimated_time_remaining
+        previous = self.data.get("navigation", {})
+        self.data["navigation"] = {
+            **(previous if isinstance(previous, dict) else {}),
+            "available": True, "state": "navigating", "label": "NAVIGATING",
+            "action": "goal", "distance_remaining_m": round(float(feedback.distance_remaining), 2),
+            "estimated_seconds": int(remaining.sec) + round(int(remaining.nanosec) / 1_000_000_000, 1),
+            "recoveries": int(feedback.number_of_recoveries), "updated": round(time.time(), 3),
+        }
+        self.touch()
+
+    def on_waypoint_feedback(self, message: object) -> None:
+        previous = self.data.get("navigation", {})
+        self.data["navigation"] = {
+            **(previous if isinstance(previous, dict) else {}),
+            "available": True, "state": "navigating", "label": "FOLLOWING WAYPOINTS",
+            "action": "waypoints", "current_waypoint": int(message.feedback.current_waypoint),
+            "updated": round(time.time(), 3),
         }
         self.touch()
 
@@ -315,16 +533,31 @@ class TelemetryNode(Node):
                 "base_link", "arm5", rclpy.time.Time()
             )
         except TransformException:
-            return
-        translation = transform.transform.translation
-        rotation = transform.transform.rotation
-        self.data["end_effector"] = {
-            "available": True,
-            "frame": "arm5",
-            "position_m": [round(translation.x, 3), round(translation.y, 3), round(translation.z, 3)],
-            "orientation_deg": quaternion_to_euler(rotation.x, rotation.y, rotation.z, rotation.w),
-        }
-        self.touch()
+            pass
+        else:
+            translation = transform.transform.translation
+            rotation = transform.transform.rotation
+            self.data["end_effector"] = {
+                "available": True,
+                "frame": "arm5",
+                "position_m": [round(translation.x, 3), round(translation.y, 3), round(translation.z, 3)],
+                "orientation_deg": quaternion_to_euler(rotation.x, rotation.y, rotation.z, rotation.w),
+            }
+            self.touch()
+        try:
+            transform = self.tf_buffer.lookup_transform("map", "base_link", rclpy.time.Time())
+        except TransformException:
+            self.data["map_pose"] = {"available": False}
+        else:
+            translation = transform.transform.translation
+            rotation = transform.transform.rotation
+            self.data["map_pose"] = {
+                "available": True, "frame": "map",
+                "x": round(float(translation.x), 3), "y": round(float(translation.y), 3),
+                "yaw": round(math.radians(quaternion_to_euler(rotation.x, rotation.y, rotation.z, rotation.w)[2]), 5),
+                "updated": round(time.time(), 3),
+            }
+            self.touch()
 
     def update_ros_graph(self) -> None:
         """Publish graph health from this existing ROS participant.
@@ -346,6 +579,7 @@ class TelemetryNode(Node):
         if isinstance(speech, dict):
             speech["speaking"] = time.time() < float(speech.get("speaking_until", 0))
         self.refresh_activity()
+        self.refresh_navigation()
         self.data["collector_alive"] = time.time()
         try:
             descriptor, temporary = tempfile.mkstemp(prefix="m3-telemetry-", dir="/tmp")

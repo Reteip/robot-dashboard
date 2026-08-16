@@ -5,8 +5,9 @@ After=network.target
 [Service]
 Type=simple
 Environment=ROS_DOMAIN_ID=30
-WorkingDirectory=/home/jetson/robot-dashboard
-ExecStart=/usr/bin/bash -lc 'source /home/jetson/M3Pro_ws/startup/ros-env.sh; exec /usr/bin/python3 /home/jetson/robot-dashboard/service_manager.py'
+EnvironmentFile=-%h/.config/m3pro-dashboard.env
+WorkingDirectory=%h/robot-dashboard
+ExecStart=%h/robot-dashboard/run-service-manager.sh
 Restart=always
 RestartSec=2
 TimeoutStopSec=10

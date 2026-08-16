@@ -23,11 +23,17 @@ from urllib.parse import unquote
 
 
 ROOT = Path(__file__).resolve().parent
-STATE_DIR = Path(os.environ.get("M3_SERVICE_STATE", Path.home() / ".local/state/m3pro/services"))
+USER_HOME = Path.home()
+ROBOT_WS = Path(os.environ.get("M3_ROBOT_WS", USER_HOME / "M3Pro_ws"))
+MICROROS_WS = Path(os.environ.get("M3_MICROROS_WS", USER_HOME / "mircoROS_agent"))
+JOY_CONTROL = Path(os.environ.get("M3_JOY_CONTROL", USER_HOME / "joy_control/start_joy_controller.py"))
+MAP_PREFIX = Path(os.environ.get("M3_MAP_OUTPUT", USER_HOME / "map/latest"))
+ASR_LIB_DIR = Path(os.environ.get("M3_ASR_LIB_DIR", USER_HOME / "software/vioce_toolbox_lib"))
+ROADNET = Path(os.environ.get("M3_ROADNET", ROBOT_WS / "RoadNetwork/cli/roadnet"))
+STATE_DIR = Path(os.environ.get("M3_SERVICE_STATE", USER_HOME / ".local/state/m3pro/services"))
 AUTOSTART_FILE = STATE_DIR / "autostart.json"
 TOKEN_FILE = STATE_DIR / "service-token"
-FRONTEND_FILE = STATE_DIR / "frontend.json"
-ROS_ENV = "/home/jetson/M3Pro_ws/startup/ros-env.sh"
+ROS_ENV = Path(os.environ.get("M3_ROS_ENV", ROBOT_WS / "startup/ros-env.sh"))
 WIFI_ADAPTERS = {
     "onboard": {"interface": "wlP1p1s0", "wifi": "wifihaar", "hotspot": "Hotspot", "label": "ONBOARD"},
     "usb": {"interface": "wlx001f05570672", "wifi": "wifihaar-mt7612u", "label": "USB"},
@@ -39,27 +45,12 @@ ROS_PREFIX = (
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
-def selected_frontend() -> str:
-    """Return the persisted display frontend; WebKit is always the safe default."""
-    try:
-        frontend = json.loads(FRONTEND_FILE.read_text(encoding="utf-8")).get("frontend")
-        return frontend if frontend in {"web", "qml"} else "web"
-    except (OSError, ValueError, json.JSONDecodeError, AttributeError):
-        return "web"
-
-
-def kiosk_definition(frontend: str | None = None) -> "ServiceDefinition":
-    frontend = frontend or selected_frontend()
-    if frontend == "qml":
-        return ServiceDefinition(
-            "kiosk", "Kiosk Display", "system", "Fullscreen Qt/QML dashboard",
-            f"exec {ROOT}/qml-kiosk.sh", "qmlscene .*/robot-dashboard/qml/Main.qml",
-            detail={"display": "DP-1 · 1920×1080", "session": "Local X11 touchscreen", "frontend": "Qt/QML"},
-        )
+def kiosk_definition() -> "ServiceDefinition":
+    """The native QML dashboard is the sole supported kiosk."""
     return ServiceDefinition(
-        "kiosk", "Kiosk Display", "system", "Fullscreen GTK WebKit dashboard",
-        f"export DISPLAY=${{DISPLAY:-:0}}; export XAUTHORITY=${{XAUTHORITY:-/run/user/1000/gdm/Xauthority}}; exec /usr/bin/python3 {ROOT}/kiosk.py",
-        "python3 .*/robot-dashboard/kiosk.py", (), detail={"display": "DP-1 · 1920×1080", "session": "Local X11 touchscreen", "frontend": "WebKit"},
+        "kiosk", "Kiosk Display", "system", "Fullscreen Qt/QML dashboard",
+        f"exec {ROOT}/qml-kiosk.sh", "qmlscene .*/robot-dashboard/qml/Main.qml",
+        detail={"display": "DP-1 · 1920×1080", "session": "Local X11 touchscreen", "frontend": "Qt/QML"},
     )
 
 
@@ -92,16 +83,18 @@ REQUIRED_PACKAGES = {
     "pcl_segment": ("m3pro_bringup",), "waste_detect": ("m3pro_bringup",),
     "kinematics": ("m3pro_bringup",), "common_service": ("m3pro_bringup",),
     "asr": ("multi_brains_pre",), "openclaw_bridge": ("multi_brains_pre",),
-    "gmapping": ("slam_gmapping",), "cartographer": ("slam_mapping",),
+    "gmapping": ("slam_gmapping",), "cartographer": ("slam_mapping", "cartographer_ros"),
     "slam_toolbox": ("slam_mapping",), "rtabmap": ("rtabmap_launch",),
-    "nav2": ("M3Pro_navigation",), "cartographer_localization": ("M3Pro_navigation",),
-    "save_map": ("slam_mapping",), "save_pose_graph": ("slam_mapping",),
+    "nav2": ("M3Pro_navigation",), "cartographer_localization": ("M3Pro_navigation", "cartographer_ros"),
+    "save_map": ("nav2_map_server",), "save_pose_graph": ("slam_mapping",),
     "remote_control": ("yahboomcar_ctrl",), "keyboard_control": ("yahboomcar_ctrl",),
 }
 REQUIRED_PATHS = {
-    "controller": ("/dev/myserial",),
-    "asr": ("/home/jetson/software/vioce_toolbox_lib/libasr_engine.so.1",),
-    "road_network": ("/home/jetson/M3Pro_ws/RoadNetwork/cli/roadnet",),
+    "controller": ("/dev/myserial", str(MICROROS_WS / "install/setup.bash")),
+    "remote_control": (str(JOY_CONTROL),),
+    "nav2": (str(MAP_PREFIX.with_suffix(".yaml")), str(MAP_PREFIX.with_suffix(".pgm"))),
+    "asr": (str(ASR_LIB_DIR / "libasr_engine.so.1"),),
+    "road_network": (str(ROADNET),),
 }
 HEALTH_TOPICS = {
     "controller": ("/battery", "/imu"),
@@ -209,7 +202,7 @@ GRAPH = RosGraphMonitor()
 
 def service_catalog() -> dict[str, ServiceDefinition]:
     items = [
-        ServiceDefinition("controller", "Controller Link", "core", "micro-ROS serial link to the M3 controller", "source /opt/ros/humble/setup.bash; source /home/jetson/mircoROS_agent/install/setup.bash; until [[ -r /dev/myserial && -w /dev/myserial ]]; do echo \"Waiting for /dev/myserial...\"; sleep 2; done; exec ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/myserial -b 2000000 -v4", "micro_ros_agent.*--dev /dev/myserial", ("/YB_Node",), detail={"device": "/dev/myserial", "topics": "/battery · /imu · /cmd_vel"}),
+        ServiceDefinition("controller", "Controller Link", "core", "micro-ROS serial link to the M3 controller", f"source /opt/ros/humble/setup.bash; source {MICROROS_WS}/install/setup.bash; until [[ -r /dev/myserial && -w /dev/myserial ]]; do echo \"Waiting for /dev/myserial...\"; sleep 2; done; exec ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/myserial -b 2000000 -v4", "micro_ros_agent.*--dev /dev/myserial", ("/YB_Node",), detail={"device": "/dev/myserial", "topics": "/battery · /imu · /cmd_vel"}),
         ServiceDefinition("base", "Camera & LiDAR", "core", "Orbbec camera and dual LiDAR fusion", dependencies=("controller",), motion_critical=True, detail={"camera": "Orbbec Dabai DCW2", "lidar": "Dual TOF LiDAR"}, children=("camera", "lidar")),
         ServiceDefinition("camera", "Orbbec Camera", "core_child", "RGB-D color, depth and camera calibration streams", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=true lidar:=false odometry:=false model_tf:=false arm:=false apriltag:=false", "car_base.launch.py.*camera:=true lidar:=false", ("/camera/camera",), ("controller",), detail={"device": "Orbbec Dabai DCW2", "topics": "/camera/color/image_raw · /camera/depth/image_raw"}),
         ServiceDefinition("lidar", "Dual LiDAR", "core_child", "Front/rear TOF LiDAR drivers, merge and filtering", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=false lidar:=true odometry:=false model_tf:=false arm:=false apriltag:=false", "car_base.launch.py.*camera:=false lidar:=true", ("/laserscan_multi_merger", "/laser_filter_node"), ("controller",), motion_critical=True, detail={"sensor": "Dual TOF LiDAR", "topics": "/scan · /scan_multi"}),
@@ -232,9 +225,9 @@ def service_catalog() -> dict[str, ServiceDefinition]:
         ServiceDefinition("arm_intelligence", "Arm Intelligence", "intelligence", "Inverse/forward kinematics and common services", dependencies=("arm",), motion_critical=True, children=("kinematics", "common_service")),
         ServiceDefinition("kinematics", "Arm Kinematics", "intelligence_child", "Inverse and forward arm kinematics", ROS_PREFIX + "exec ros2 launch m3pro_bringup arm_util.launch.py tracker:=false pcl:=false kinematics:=true common:=false", "arm_util.launch.py.*kinematics:=true.*common:=false", ("/kin_ik_fk",), ("arm",), motion_critical=True),
         ServiceDefinition("common_service", "Common Arm Service", "intelligence_child", "Shared arm intelligence services", ROS_PREFIX + "exec ros2 launch m3pro_bringup arm_util.launch.py tracker:=false pcl:=false kinematics:=false common:=true", "arm_util.launch.py.*kinematics:=false.*common:=true", ("/common_service",), ("arm",), motion_critical=True),
-        ServiceDefinition("asr", "Speech Recognition", "intelligence", "USB microphone speech recognition", ROS_PREFIX + "export LD_LIBRARY_PATH=/home/jetson/software/vioce_toolbox_lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}; exec ros2 run multi_brains_pre asr_detect --ros-args --params-file /home/jetson/M3Pro_ws/install/m3pro_bringup/share/m3pro_bringup/config/common.yaml", "ros2 run multi_brains_pre asr_detect", ("/asr_detect",), detail={"audio": "USB C-Media input", "node": "/asr_detect"}),
+        ServiceDefinition("asr", "Speech Recognition", "intelligence", "USB microphone speech recognition", ROS_PREFIX + f"export LD_LIBRARY_PATH={ASR_LIB_DIR}${{LD_LIBRARY_PATH:+:${{LD_LIBRARY_PATH}}}}; exec ros2 run multi_brains_pre asr_detect --ros-args --params-file {ROBOT_WS}/install/m3pro_bringup/share/m3pro_bringup/config/common.yaml", "ros2 run multi_brains_pre asr_detect", ("/asr_detect",), detail={"audio": "USB C-Media input", "node": "/asr_detect"}),
         ServiceDefinition("openclaw_gateway", "OpenClaw Gateway", "intelligence", "OpenClaw user gateway", "systemctl --user start openclaw-gateway.service; exec sleep infinity", "openclaw-gateway|openclaw gateway", detail={"unit": "openclaw-gateway.service"}, stop_command="systemctl --user stop openclaw-gateway.service"),
-        ServiceDefinition("openclaw_bridge", "OpenClaw Bridge", "intelligence", "ROS commands, replies and TTS bridge", ROS_PREFIX + "exec ros2 run multi_brains_pre openclaw_bridge --ros-args --params-file /home/jetson/M3Pro_ws/install/m3pro_bringup/share/m3pro_bringup/config/common.yaml", "ros2 run multi_brains_pre openclaw_bridge", ("/openclaw_bridge",), ("openclaw_gateway", "mcp"), detail={"topics": "/tts", "node": "/openclaw_bridge"}),
+        ServiceDefinition("openclaw_bridge", "OpenClaw Bridge", "intelligence", "ROS commands, replies and TTS bridge", ROS_PREFIX + f"exec ros2 run multi_brains_pre openclaw_bridge --ros-args --params-file {ROBOT_WS}/install/m3pro_bringup/share/m3pro_bringup/config/common.yaml", "ros2 run multi_brains_pre openclaw_bridge", ("/openclaw_bridge",), ("openclaw_gateway", "mcp"), detail={"topics": "/tts", "node": "/openclaw_bridge"}),
         ServiceDefinition("telemetry", "Telemetry Collector", "system", "ROS and Jetson telemetry persisted to SQLite", ROS_PREFIX + f"exec /usr/bin/python3 {ROOT}/telemetry.py", "python3 .*/robot-dashboard/telemetry.py", ("/m3_dashboard_telemetry",), detail={"storage": "SQLite", "database": str(ROOT / "data/telemetry.sqlite3")}, health_file="/tmp/m3-dashboard-telemetry.json", health_max_age=15),
         ServiceDefinition("dashboard_api", "Dashboard API", "system", "Local dashboard web and telemetry API", f"exec /usr/bin/python3 {ROOT}/server.py", "python3 .*/robot-dashboard/server.py", detail={"endpoint": "127.0.0.1:8765"}),
         kiosk_definition(),
@@ -243,12 +236,12 @@ def service_catalog() -> dict[str, ServiceDefinition]:
         ServiceDefinition("cartographer", "Cartographer", "mapping", "2D graph-based mapping", ROS_PREFIX + "exec ros2 launch slam_mapping cartographer.launch.py", "ros2 launch slam_mapping cartographer.launch.py", ("/cartographer_node",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "cartographer"), True, {"output": "raster map · pbstream"}),
         ServiceDefinition("slam_toolbox", "Slam Toolbox", "mapping", "Online asynchronous 2D mapping", ROS_PREFIX + "exec ros2 launch slam_mapping online_async_launch.py", "ros2 launch slam_mapping online_async_launch.py", ("/slam_toolbox",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "slam_toolbox"), True, {"output": "raster map · pose graph"}),
         ServiceDefinition("rtabmap", "RTAB-Map", "mapping", "RGB-D mapping and localization", ROS_PREFIX + "exec ros2 launch rtabmap_launch rtabmap.launch.py rgb_topic:=/camera/color/image_raw depth_topic:=/camera/depth/image_raw camera_info_topic:=/camera/color/camera_info odom_topic:=/odom", "ros2 launch rtabmap_launch rtabmap.launch.py", (), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "rtabmap"), True, {"output": "~/.ros/rtabmap.db"}),
-        ServiceDefinition("nav2", "Navigation", "mode", "Nav2 navigation on a saved map", ROS_PREFIX + "exec ros2 launch M3Pro_navigation navigation2.launch.py", "ros2 launch M3Pro_navigation navigation2.launch.py", ("/bt_navigator", "/controller_server"), ("controller", "base", "odometry"), tuple(MAPPERS + ("cartographer_localization", "road_network", "remote_control", "keyboard_control")), True, {"localization": "AMCL / Slam Toolbox / Cartographer / RTAB-Map"}),
+        ServiceDefinition("nav2", "Navigation", "mode", "Nav2 targets and ordered waypoints with AMCL on the latest saved map", ROS_PREFIX + f"exec ros2 launch M3Pro_navigation navigation2.launch.py map:={MAP_PREFIX}.yaml use_composition:=False", rf"ros2 launch M3Pro_navigation navigation2.launch.py.*map:={re.escape(str(MAP_PREFIX))}\.yaml.*use_composition:=False", ("/bt_navigator", "/controller_server", "/waypoint_follower", "/amcl", "/map_server"), ("controller", "base", "odometry", "model_tf"), tuple(MAPPERS + ("cartographer_localization", "road_network", "remote_control", "keyboard_control")), True, {"localization": "AMCL", "map": f"{MAP_PREFIX}.yaml", "targets": "Single goal · ordered waypoint route", "process model": "Separate lifecycle nodes", "safety": "Stops manual control and mapping before launch"}),
         ServiceDefinition("cartographer_localization", "Rapid Relocalization", "mode", "Cartographer pbstream localization", ROS_PREFIX + "exec ros2 launch M3Pro_navigation cartographer_localization.launch.py", "ros2 launch M3Pro_navigation cartographer_localization.launch.py", ("/cartographer_node",), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "road_network", "remote_control", "keyboard_control")), True, {"map": "pbstream"}),
-        ServiceDefinition("road_network", "Road Network", "mode", "Docker road-network navigation stack", "/home/jetson/M3Pro_ws/RoadNetwork/cli/roadnet start; exec sleep infinity", "docker.*roadnet|roadnet_nav2.launch.py", (), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "cartographer_localization", "remote_control", "keyboard_control")), True, {"container": "roadnet", "map": "map.yaml · map.geojson"}, "/home/jetson/M3Pro_ws/RoadNetwork/cli/roadnet off"),
-        ServiceDefinition("save_map", "Save Raster Map", "mapping_action", "Save the current occupancy grid", ROS_PREFIX + "exec ros2 launch slam_mapping save_map.launch.py", "ros2 launch slam_mapping save_map.launch.py", detail={"output": "M3Pro_navigation/map"}),
-        ServiceDefinition("save_pose_graph", "Save Pose Graph", "mapping_action", "Save Slam Toolbox map and pose graph", ROS_PREFIX + "exec ros2 launch slam_mapping save_slamtoolbox_map.launch.py", "ros2 launch slam_mapping save_slamtoolbox_map.launch.py", detail={"output": "~/map"}),
-        ServiceDefinition("save_pbstream", "Save PBStream", "mapping_action", "Write the active Cartographer state", ROS_PREFIX + "exec ros2 service call /write_state cartographer_ros_msgs/srv/WriteState \"{filename: '/home/jetson/map/latest.pbstream'}\"", "ros2 service call /write_state", detail={"output": "/home/jetson/map/latest.pbstream"}),
+        ServiceDefinition("road_network", "Road Network", "mode", "Docker road-network navigation stack", f"{ROADNET} start; exec sleep infinity", "docker.*roadnet|roadnet_nav2.launch.py", (), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "cartographer_localization", "remote_control", "keyboard_control")), True, {"container": "roadnet", "map": "map.yaml · map.geojson"}, f"{ROADNET} off"),
+        ServiceDefinition("save_map", "Save Navigation Map", "mapping_action", "Save the live occupancy grid as latest.yaml and latest.pgm", ROS_PREFIX + f"mkdir -p {MAP_PREFIX.parent}; exec ros2 run nav2_map_server map_saver_cli -f {MAP_PREFIX} --free 0.196 --occ 0.65", rf"map_saver_cli.*-f {re.escape(str(MAP_PREFIX))}", detail={"output": f"{MAP_PREFIX}.yaml · latest.pgm", "compatible": "Any active mapper"}),
+        ServiceDefinition("save_pose_graph", "Save Slam Toolbox Graph", "mapping_action", "Serialize the active Slam Toolbox pose graph", ROS_PREFIX + f"mkdir -p {MAP_PREFIX.parent}; exec ros2 service call /slam_toolbox/serialize_map slam_toolbox/srv/SerializePoseGraph \"{{filename: '{MAP_PREFIX}'}}\"", "ros2 service call /slam_toolbox/serialize_map", detail={"output": f"{MAP_PREFIX}.posegraph", "compatible": "Slam Toolbox only"}),
+        ServiceDefinition("save_pbstream", "Save Cartographer PBStream", "mapping_action", "Write the active Cartographer state", ROS_PREFIX + f"mkdir -p {MAP_PREFIX.parent}; exec ros2 service call /write_state cartographer_ros_msgs/srv/WriteState \"{{filename: '{MAP_PREFIX}.pbstream'}}\"", "ros2 service call /write_state", detail={"output": f"{MAP_PREFIX}.pbstream", "compatible": "Cartographer only"}),
     ]
     return {item.id: item for item in items}
 
@@ -285,10 +278,6 @@ class ServiceManager:
         self.processes: dict[str, subprocess.Popen[str]] = {}
         self.failures: dict[str, int] = {}
         self.autostart = self._load_autostart()
-
-    def frontend(self) -> dict[str, str]:
-        selected = selected_frontend()
-        return {"selected": selected, "active": CATALOG["kiosk"].detail.get("frontend", "WebKit"), "fallback": "web"}
 
     @staticmethod
     def network_modes() -> dict[str, object]:
@@ -330,37 +319,6 @@ class ServiceManager:
         if result.returncode:
             raise RuntimeError((result.stderr or result.stdout or "NetworkManager rejected the request").strip())
         return self.network_modes()
-
-    def set_frontend(self, frontend: str) -> dict[str, str]:
-        if frontend not in {"web", "qml"}:
-            raise ValueError("Frontend must be 'web' or 'qml'")
-        with self.lock:
-            was_running = self.status("kiosk", set())["state"] not in ("stopped", "failed")
-            if was_running:
-                self.stop("kiosk")
-            FRONTEND_FILE.parent.mkdir(parents=True, exist_ok=True)
-            FRONTEND_FILE.write_text(json.dumps({"frontend": frontend}) + "\n", encoding="utf-8")
-            CATALOG["kiosk"] = kiosk_definition(frontend)
-            if was_running:
-                self.start("kiosk")
-                if frontend == "qml":
-                    # qmlscene can fail after Popen succeeds (for example a
-                    # missing display module).  Keep WebKit as a genuine
-                    # recovery path rather than leaving the touchscreen blank.
-                    threading.Thread(target=self._recover_qml_kiosk, daemon=True).start()
-            return self.frontend()
-
-    def _recover_qml_kiosk(self) -> None:
-        """Fall back to WebKit when a freshly selected QML kiosk exits."""
-        time.sleep(3)
-        with self.lock:
-            if selected_frontend() != "qml":
-                return
-            if self.status("kiosk", set())["state"] not in ("stopped", "failed"):
-                return
-            FRONTEND_FILE.write_text(json.dumps({"frontend": "web"}) + "\n", encoding="utf-8")
-            CATALOG["kiosk"] = kiosk_definition("web")
-            self.start("kiosk")
 
     def _load_autostart(self) -> set[str]:
         try:
@@ -557,6 +515,16 @@ class ServiceManager:
             current = self.status(service_id, set())
             if current["state"] not in ("stopped", "failed"):
                 return current
+            mapping_requirements = {
+                "save_map": MAPPERS,
+                "save_pose_graph": ("slam_toolbox",),
+                "save_pbstream": ("cartographer",),
+            }
+            if service_id in mapping_requirements:
+                active_mappers = [value for value in mapping_requirements[service_id] if self.status(value, set())["state"] in ("running", "external", "degraded")]
+                if not active_mappers:
+                    required = "an active mapper" if service_id == "save_map" else CATALOG[mapping_requirements[service_id][0]].name
+                    raise RuntimeError("Start " + required + " before saving")
             active = {value: self.status(value, set())["state"] for value in definition.conflicts}
             conflicts = [value for value, state in active.items() if state in ("running", "external", "starting", "degraded")]
             # Keyboard and gamepad are two front ends for the same manual
@@ -568,6 +536,13 @@ class ServiceManager:
             for conflict_id in manual_conflicts:
                 self.stop(conflict_id)
             conflicts = [value for value in conflicts if value not in manual_conflicts]
+            # Starting standard Nav2 after mapping is an intentional mode
+            # transition. Stop and zero the mapper/manual controller first;
+            # unrelated or future modes still require explicit handling.
+            navigation_handover = [value for value in conflicts if service_id == "nav2" and CATALOG[value].group in ("manual", "mapping", "mode")]
+            for conflict_id in navigation_handover:
+                self.stop(conflict_id)
+            conflicts = [value for value in conflicts if value not in navigation_handover]
             if conflicts:
                 raise RuntimeError("Stop conflicting service(s): " + ", ".join(conflicts))
             missing = [value for value in definition.dependencies if self.status(value, set())["state"] == "stopped"]
@@ -581,6 +556,13 @@ class ServiceManager:
                 if errors: raise RuntimeError("; ".join(errors))
                 return self.status(service_id, set())
             self.failures.pop(service_id, None)
+            if definition.group == "mapping":
+                # A previously failed mapper is historical once another mapper
+                # has been selected successfully; do not leave the Mapping
+                # mode indicator red for the rest of the manager session.
+                for mapper_id in MAPPERS:
+                    if mapper_id != service_id:
+                        self.failures.pop(mapper_id, None)
             log = self._logfile(service_id).open("a", encoding="utf-8")
             log.write(f"\n{time.strftime('%Y-%m-%dT%H:%M:%S%z')} START {definition.name}\n")
             log.flush()
@@ -721,7 +703,6 @@ class Handler(BaseHTTPRequestHandler):
         parts = [unquote(value) for value in self.path.split("?", 1)[0].strip("/").split("/") if value]
         try:
             if parts == ["v1", "services"]: return self._json(200, MANAGER.snapshot())
-            if parts == ["v1", "frontend"]: return self._json(200, MANAGER.frontend())
             if parts == ["v1", "network", "modes"]: return self._json(200, MANAGER.network_modes())
             if len(parts) == 3 and parts[:2] == ["v1", "services"]: return self._json(200, MANAGER.status(parts[2]))
             if len(parts) == 4 and parts[:2] == ["v1", "services"] and parts[3] == "logs": return self._json(200, {"lines": MANAGER.tail(parts[2])})
@@ -739,7 +720,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, MANAGER.action(parts[2], parts[3]))
             if len(parts) == 4 and parts[:2] == ["v1", "services"] and parts[3] == "autostart":
                 return self._json(200, MANAGER.set_autostart(parts[2], bool(body.get("enabled"))))
-            if parts == ["v1", "frontend"]: return self._json(200, MANAGER.set_frontend(str(body.get("frontend", ""))))
             if parts == ["v1", "network", "modes"]: return self._json(200, MANAGER.set_network_mode(str(body.get("adapter", "")), str(body.get("mode", ""))))
             if parts == ["v1", "profiles", "standard", "start"]: return self._json(200, MANAGER.start_profile("standard"))
             if parts == ["v1", "stack", "stop"] and body.get("confirm") is True: return self._json(200, MANAGER.stop_stack())

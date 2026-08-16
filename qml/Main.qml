@@ -24,6 +24,16 @@ ApplicationWindow {
     property bool eyesSleeping: false
     property bool eyesButtonPressed: false
     property bool statusButtonPressed: false
+    property bool mapSaveBusy: false
+    property bool mapSaveSucceeded: false
+    property string mapSaveMessage: ""
+    property string navigationPlacement: "goal"
+    property string navigationMessage: "Select a tool, then tap or drag on the map to set heading"
+    property var navigationWaypoints: []
+    property var navigationStartMarker: ({})
+    property var navigationGoalMarker: ({})
+    property var navigationLibrary: []
+    property string navigationMapId: ""
     property double lastHistoryRequest: 0
     property string notice: "Connecting to robot telemetry…"
     property color cyan: "#24b8ff"
@@ -35,6 +45,7 @@ ApplicationWindow {
     Shortcut { sequence: "F1"; onActivated: app.openShaderEyes() }
     Shortcut { sequence: "F2"; onActivated: { app.activePage = 1; app.refreshHistory() } }
     Shortcut { sequence: "F3"; onActivated: { app.activePage = 2; app.refreshServices() } }
+    Shortcut { sequence: "Space"; onActivated: app.wakeVoice() }
 
     function request(path, method, body, callback) {
         var xhr = new XMLHttpRequest()
@@ -50,7 +61,11 @@ ApplicationWindow {
                 var result = ({})
                 try { result = JSON.parse(xhr.responseText) } catch (_) {}
                 finish(result, "")
-            } else finish(null, "HTTP " + xhr.status)
+            } else {
+                var detail = ""
+                try { detail = String((JSON.parse(xhr.responseText) || {}).error || "") } catch (_) {}
+                finish(null, detail || ("HTTP " + xhr.status))
+            }
         }
         xhr.onerror = function() { finish(null, "Local dashboard API unavailable") }
         xhr.ontimeout = function() { finish(null, "Local dashboard API timed out") }
@@ -59,8 +74,9 @@ ApplicationWindow {
         // ROS process group a graceful exit. Keep ordinary telemetry requests
         // quick, but wait long enough for service actions to report their real
         // result instead of showing a false timeout while Stop is succeeding.
-        var serviceActionRequest = method === "POST" && path.indexOf("/api/services/") === 0
-        xhr.timeout = serviceActionRequest ? 15000 : 4000
+        var navigationRequest = method === "POST" && path.indexOf("/api/navigation/") === 0
+        var serviceActionRequest = method === "POST" && (path.indexOf("/api/services/") === 0 || path === "/api/map/save")
+        xhr.timeout = navigationRequest ? 25000 : serviceActionRequest ? 15000 : 4000
         if (body !== undefined) xhr.setRequestHeader("Content-Type", "application/json")
         xhr.send(body === undefined ? null : JSON.stringify(body))
     }
@@ -69,11 +85,24 @@ ApplicationWindow {
             if (error) { notice = "Eyes renderer unavailable · " + error; activePage = 0 }
         })
     }
+    function wakeVoice() {
+        notice = "Voice wake requested · speak after the acknowledgement"
+        request("/api/voice/wake", "POST", {}, function(_, error) {
+            if (error) notice = "Voice wake failed · " + error
+        })
+    }
     function refresh() {
         request("/api/status", "GET", undefined, function(data, error) {
             if (error) { notice = "Dashboard API unavailable · " + error; return }
             status = data || ({})
             telemetry = status.telemetry || ({})
+            var navigation = telemetry.navigation || ({})
+            if (selectedModeTitle === "NAVIGATION" && navigation.available) {
+                var detail = navigation.label || "NAVIGATION"
+                if (navigation.action === "waypoints" && navigation.state === "navigating") detail += " · waypoint " + (Number(navigation.current_waypoint || 0) + 1)
+                if (navigation.distance_remaining_m !== null && navigation.distance_remaining_m !== undefined) detail += " · " + Number(navigation.distance_remaining_m).toFixed(1) + " m left"
+                navigationMessage = detail
+            }
             var system = status.system || ({})
             eyeMood = deriveEyeMood(data || ({}))
             notice = "Live robot telemetry"
@@ -116,9 +145,135 @@ ApplicationWindow {
         })
     }
     function serviceAction(id, action) {
-        request("/api/services/" + encodeURIComponent(id) + "/" + action, "POST", {}, function(_, error) {
-            notice = error ? (id + " · " + error) : (id + " · " + action.toUpperCase())
+        var path = id === "save_map" && action === "start" ? "/api/map/save" : "/api/services/" + encodeURIComponent(id) + "/" + action
+        request(path, "POST", {}, function(data, error) {
+            notice = error ? (id + " · " + error) : (id === "save_map" ? "Map saved · " + ((data || {}).yaml || "~/map/latest.yaml") : id + " · " + action.toUpperCase())
             refreshServices()
+        })
+    }
+    function saveMap() {
+        if (mapSaveBusy) return
+        mapSaveBusy = true
+        mapSaveSucceeded = false
+        mapSaveMessage = "Saving the current occupancy grid…"
+        request("/api/map/save", "POST", {}, function(data, error) {
+            mapSaveBusy = false
+            mapSaveSucceeded = !error
+            mapSaveMessage = error ? ("Save failed · " + error) : ("Saved · " + ((data || {}).yaml || "~/map/latest.yaml"))
+            notice = mapSaveMessage
+        })
+    }
+    function navigationPose(normalizedX, normalizedY, headingX, headingY) {
+        var mapData = value("telemetry.map", ({}))
+        var size = mapData.size_m || [0, 0]
+        var origin = mapData.origin || [0, 0, 0]
+        var localX = normalizedX * Number(size[0] || 0)
+        var localY = (1 - normalizedY) * Number(size[1] || 0)
+        var originYaw = Number(origin[2] || 0)
+        var x = Number(origin[0] || 0) + Math.cos(originYaw) * localX - Math.sin(originYaw) * localY
+        var y = Number(origin[1] || 0) + Math.sin(originYaw) * localX + Math.cos(originYaw) * localY
+        var dx = (headingX - normalizedX) * Number(size[0] || 0)
+        var dy = -(headingY - normalizedY) * Number(size[1] || 0)
+        var yaw = Math.sqrt(dx * dx + dy * dy) > 0.08 ? originYaw + Math.atan2(dy, dx) : 0
+        return {x:x, y:y, yaw:yaw, nx:normalizedX, ny:normalizedY}
+    }
+    function navigationDisplayPoint(point) {
+        var mapData = value("telemetry.map", ({}))
+        var size = mapData.size_m || [1, 1]
+        var origin = mapData.origin || [0, 0, 0]
+        var dx = Number(point.x || 0) - Number(origin[0] || 0)
+        var dy = Number(point.y || 0) - Number(origin[1] || 0)
+        var yaw = Number(origin[2] || 0)
+        var localX = Math.cos(yaw) * dx + Math.sin(yaw) * dy
+        var localY = -Math.sin(yaw) * dx + Math.cos(yaw) * dy
+        return {x:Number(point.x || 0), y:Number(point.y || 0), yaw:Number(point.yaw || 0), nx:localX / Math.max(.001, Number(size[0] || 1)), ny:1 - localY / Math.max(.001, Number(size[1] || 1))}
+    }
+    function sendNavigationPoint(normalizedX, normalizedY, headingX, headingY) {
+        var point = navigationPose(normalizedX, normalizedY, headingX, headingY)
+        if (navigationPlacement === "waypoint") {
+            var route = navigationWaypoints.slice(0)
+            route.push(point)
+            navigationWaypoints = route
+            navigationMessage = "Waypoint " + route.length + " added · add more or RUN ROUTE"
+            return
+        }
+        var action = navigationPlacement === "initial-pose" ? "initial-pose" : "goal"
+        navigationMessage = action === "initial-pose" ? "Setting robot start pose…" : "Sending navigation goal…"
+        request("/api/navigation/" + action, "POST", {x:point.x, y:point.y, yaw:point.yaw}, function(_, error) {
+            navigationMessage = error ? ("Navigation failed · " + error) : (action === "initial-pose" ? "Start pose set · choose SEND GOAL" : "Goal sent · robot navigating")
+            if (!error && action === "initial-pose") { navigationStartMarker = point; navigationPlacement = "goal" }
+            if (!error && action === "goal") navigationGoalMarker = point
+        })
+    }
+    function undoWaypoint() {
+        if (!navigationWaypoints.length) return
+        navigationWaypoints = navigationWaypoints.slice(0, navigationWaypoints.length - 1)
+        navigationMessage = navigationWaypoints.length ? (navigationWaypoints.length + " waypoint(s) queued") : "Waypoint route cleared"
+    }
+    function clearWaypoints() {
+        navigationWaypoints = []
+        navigationMessage = "Waypoint route cleared"
+    }
+    function runWaypoints() {
+        if (!navigationWaypoints.length) { navigationMessage = "Add at least one waypoint first"; return }
+        var route = navigationWaypoints.map(function(point) { return {x:point.x, y:point.y, yaw:point.yaw} })
+        navigationMessage = "Starting route through " + route.length + " waypoint(s)…"
+        request("/api/navigation/waypoints", "POST", {waypoints:route}, function(data, error) {
+            navigationMessage = error ? ("Route failed · " + error) : ("Waypoint route active · " + ((data || {}).count || route.length) + " stops")
+        })
+    }
+    function runSelectedTarget() {
+        if (navigationGoalMarker.x === undefined) { navigationMessage = "Select or place a target first"; return }
+        navigationMessage = "Sending selected target…"
+        request("/api/navigation/goal", "POST", {x:navigationGoalMarker.x, y:navigationGoalMarker.y, yaw:navigationGoalMarker.yaw}, function(_, error) {
+            navigationMessage = error ? ("Target failed · " + error) : "Target sent · robot navigating"
+        })
+    }
+    function cancelNavigation() {
+        request("/api/navigation/cancel", "POST", {}, function(_, error) {
+            navigationMessage = error ? ("Cancel failed · " + error) : "Goal cancelled · motion zeroed"
+        })
+    }
+    function refreshNavigationLibrary() {
+        request("/api/navigation/library", "GET", undefined, function(data, error) {
+            if (!error) {
+                navigationLibrary = (data || {}).items || []
+                navigationMapId = String((data || {}).map_id || "")
+            }
+        })
+    }
+    function saveNavigationItem(kind, name) {
+        var body = {kind:kind, name:name}
+        if (kind === "target") body.pose = navigationGoalMarker
+        else body.waypoints = navigationWaypoints
+        request("/api/navigation/library/save", "POST", body, function(data, error) {
+            navigationMessage = error ? ("Save failed · " + error) : ("Saved " + kind + " · " + name)
+            if (!error) navigationLibrary = (data || {}).items || []
+        })
+    }
+    function loadNavigationItem(index) {
+        var item = navigationLibrary[index]
+        if (!item) return
+        if (item.map_id && navigationMapId && item.map_id !== navigationMapId) {
+            navigationMessage = "This item belongs to a different saved map"
+            return
+        }
+        var points = (item.points || []).map(function(point) { return navigationDisplayPoint(point) })
+        if (item.kind === "target") {
+            navigationGoalMarker = points[0] || ({})
+            navigationPlacement = "goal"
+        } else {
+            navigationWaypoints = points
+            navigationPlacement = "waypoint"
+        }
+        navigationMessage = "Loaded " + item.kind + " · " + item.name
+    }
+    function deleteNavigationItem(index) {
+        var item = navigationLibrary[index]
+        if (!item) return
+        request("/api/navigation/library/delete", "POST", {name:item.name, kind:item.kind}, function(data, error) {
+            navigationMessage = error ? ("Delete failed · " + error) : ("Deleted · " + item.name)
+            if (!error) navigationLibrary = (data || {}).items || []
         })
     }
     function openService(service) {
@@ -133,6 +288,16 @@ ApplicationWindow {
         for (var i = 0; i < services.length; ++i) if (services[i].id === id) return services[i]
         return null
     }
+    function serviceActive(id) {
+        var service = serviceById(id)
+        return service && ["running", "external", "degraded"].includes(service.state)
+    }
+    function mappingActionReady(id) {
+        if (id === "save_pose_graph") return serviceActive("slam_toolbox")
+        if (id === "save_pbstream") return serviceActive("cartographer")
+        if (id === "save_map") return serviceActive("gmapping") || serviceActive("cartographer") || serviceActive("slam_toolbox") || serviceActive("rtabmap")
+        return true
+    }
     function openMode(title, ids) {
         selectedModeTitle = title
         var listed = []
@@ -141,6 +306,7 @@ ApplicationWindow {
             if (service) listed.push(service)
         }
         selectedModeServices = listed
+        if (title === "NAVIGATION") refreshNavigationLibrary()
         modeDetail.open()
     }
     function refreshSelectedLog() {
@@ -216,8 +382,8 @@ ApplicationWindow {
         anchors.fill: parent
         anchors.margins: app.activePage === 0 ? 0 : 28
         currentIndex: app.activePage
-        // The CRT enclosure is shared with WebKit. Eyes are deliberately
-        // plain here: CRT raster, scanlines and glow will be one display-wide
+        // Eyes are deliberately plain here: CRT raster, scanlines and glow
+        // are applied as one display-wide
         // effect rather than a separate effect baked into each eye.
         Item {
             id: eyesPage
@@ -307,7 +473,7 @@ ApplicationWindow {
     Dialog {
         id: modeDetail
         modal: true; focus: true
-        width: Math.min(app.width - 160, 1140); height: Math.min(app.height - 170, 760)
+        width: Math.min(app.width - 120, 1320); height: Math.min(app.height - 130, 820)
         anchors.centerIn: Overlay.overlay
         padding: 22
         background: Rectangle { color: "#071827"; border.color: "#2b79a8"; border.width: 2; radius: 18 }
@@ -315,7 +481,7 @@ ApplicationWindow {
             RowLayout { anchors.fill: parent; anchors.leftMargin: 26; anchors.rightMargin: 18
                 Column { Layout.fillWidth: true
                     Label { text: app.selectedModeTitle + " OPTIONS"; color: "#e0f4ff"; font.pixelSize: 27; font.bold: true }
-                    Label { text: "Choose one operating mode, or run a map-save action"; color: "#83abc3"; font.pixelSize: 13 }
+                    Label { text: app.selectedModeTitle === "MAPPING" ? "Start one mapper, drive the robot, then save the live map" : "Set pose/goal or build an ordered waypoint route · drag to set heading"; color: "#83abc3"; font.pixelSize: 13 }
                 }
                 Button { text: "×"; width: 54; height: 50; onClicked: modeDetail.close()
                     contentItem: Label { text: parent.text; color: "#b7d9ef"; font.pixelSize: 30; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
@@ -323,22 +489,48 @@ ApplicationWindow {
                 }
             }
         }
-        contentItem: GridLayout { columns: 2; columnSpacing: 14; rowSpacing: 14
-            Repeater { model: app.selectedModeServices
-                delegate: Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 104; radius: 10; color: "#091d2e"; border.color: app.serviceColor(modelData.state)
-                    MouseArea { anchors.fill: parent; z: 0; cursorShape: Qt.PointingHandCursor; onClicked: { modeDetail.close(); app.openService(modelData) } }
-                    Column { anchors.left: parent.left; anchors.right: actionButton.left; anchors.leftMargin: 16; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 7
-                        Text { text: modelData.name; color: "#def2ff"; font.pixelSize: 16; font.bold: true; width: parent.width; elide: Text.ElideRight }
-                        Text { text: modelData.description || modelData.diagnosis || ""; color: "#7fa4b9"; font.pixelSize: 11; width: parent.width; elide: Text.ElideRight }
-                        Text { text: String(modelData.state).toUpperCase() + "  ·  " + (modelData.diagnosis || ""); color: app.serviceColor(modelData.state); font.pixelSize: 10; font.bold: true; width: parent.width; elide: Text.ElideRight }
-                    }
-                    Button { id: actionButton; anchors.right: parent.right; anchors.rightMargin: 13; anchors.verticalCenter: parent.verticalCenter; width: 112; height: 48
-                        enabled: !["starting", "stopping", "unavailable"].includes(modelData.state)
-                        property bool canStart: modelData.state === "stopped" || modelData.state === "failed"
-                        text: modelData.group === "mapping_action" ? "▶ RUN" : (canStart ? "▶ START" : "■ STOP")
-                        onClicked: { app.serviceAction(modelData.id, canStart ? "start" : "stop"); modeDetail.close() }
-                        contentItem: Text { text: parent.text; color: parent.enabled ? app.serviceColor(modelData.state) : "#607786"; font.pixelSize: 11; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                        background: Rectangle { radius: 8; color: "#0a2335"; border.color: parent.enabled ? app.serviceColor(modelData.state) : "#405464" }
+        contentItem: RowLayout { spacing: 14
+            MapView {
+                visible: app.selectedModeTitle === "MAPPING" || app.selectedModeTitle === "NAVIGATION"
+                Layout.preferredWidth: 500; Layout.fillHeight: true
+                map: app.value("telemetry.map", ({})); accent: app.mint
+                saving: app.mapSaveBusy; saveSucceeded: app.mapSaveSucceeded; saveMessage: app.mapSaveMessage
+                navigationMode: app.selectedModeTitle === "NAVIGATION"; placementMode: app.navigationPlacement; navigationMessage: app.navigationMessage
+                waypoints: app.navigationWaypoints; startMarker: app.navigationStartMarker; goalMarker: app.navigationGoalMarker
+                robotPose: app.value("telemetry.map_pose", ({})); navigationPath: app.value("telemetry.navigation_path", ({})); navigationLocalPath: app.value("telemetry.navigation_local_path", ({})); navigationState: app.value("telemetry.navigation", ({}))
+                savedItems: app.navigationLibrary
+                onPlacementModeRequested: app.navigationPlacement = mode
+                onMapPoseSelected: app.sendNavigationPoint(normalizedX, normalizedY, headingX, headingY)
+                onUndoWaypointRequested: app.undoWaypoint()
+                onClearWaypointsRequested: app.clearWaypoints()
+                onRunWaypointsRequested: app.runWaypoints()
+                onRunTargetRequested: app.runSelectedTarget()
+                onCancelRequested: app.cancelNavigation()
+                onSaveRequested: app.saveNavigationItem(kind, name)
+                onLoadRequested: app.loadNavigationItem(index)
+                onDeleteRequested: app.deleteNavigationItem(index)
+            }
+            GridLayout { Layout.fillWidth: true; Layout.fillHeight: true; columns: 2; columnSpacing: 12; rowSpacing: 12
+                Repeater { model: app.selectedModeServices
+                    delegate: Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 104; radius: 10; color: "#091d2e"; border.color: app.serviceColor(modelData.state)
+                        MouseArea { anchors.fill: parent; z: 0; cursorShape: Qt.PointingHandCursor; onClicked: { modeDetail.close(); app.openService(modelData) } }
+                        Column { anchors.left: parent.left; anchors.right: actionButton.left; anchors.leftMargin: 14; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 7
+                            Text { text: modelData.name; color: "#def2ff"; font.pixelSize: 14; font.bold: true; width: parent.width; elide: Text.ElideRight }
+                            Text { text: modelData.description || modelData.diagnosis || ""; color: "#7fa4b9"; font.pixelSize: 10; width: parent.width; elide: Text.ElideRight }
+                            Text { text: String(modelData.state).toUpperCase() + "  ·  " + (modelData.diagnosis || ""); color: app.serviceColor(modelData.state); font.pixelSize: 9; font.bold: true; width: parent.width; elide: Text.ElideRight }
+                        }
+                        Button { id: actionButton; z: 1; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: 92; height: 46
+                            property bool mappingReady: modelData.group !== "mapping_action" || app.mappingActionReady(modelData.id)
+                            enabled: mappingReady && !(modelData.id === "save_map" && app.mapSaveBusy) && !["starting", "stopping", "unavailable"].includes(modelData.state)
+                            property bool canStart: modelData.state === "stopped" || modelData.state === "failed"
+                            text: modelData.id === "save_map" && app.mapSaveBusy ? "SAVING…" : (modelData.group === "mapping_action" ? (mappingReady ? "▶ SAVE" : "WAIT") : (canStart ? "▶ START" : "■ STOP"))
+                            onClicked: {
+                                if (modelData.id === "save_map") app.saveMap()
+                                else { app.serviceAction(modelData.id, canStart ? "start" : "stop"); modeDetail.close() }
+                            }
+                            contentItem: Text { text: parent.text; color: parent.enabled ? app.serviceColor(modelData.state) : "#607786"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            background: Rectangle { radius: 8; color: "#0a2335"; border.color: parent.enabled ? app.serviceColor(modelData.state) : "#405464" }
+                        }
                     }
                 }
             }

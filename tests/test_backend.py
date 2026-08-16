@@ -1,5 +1,6 @@
 import math
 import sqlite3
+import struct
 import tempfile
 import threading
 import time
@@ -9,6 +10,7 @@ from unittest import mock
 
 import server
 import telemetry
+from geometry_msgs.msg import PoseStamped
 
 
 class TelemetryMathTests(unittest.TestCase):
@@ -50,6 +52,155 @@ class TelemetryMathTests(unittest.TestCase):
         self.assertEqual(collector.data["command"]["sequence"], 5)
         self.assertTrue(collector.data["command"]["active"])
         self.assertEqual(collector.data["command"]["linear_x"], 0.25)
+
+    def test_occupancy_grid_is_rendered_as_a_displayable_png(self):
+        png, width, height = telemetry.occupancy_grid_png(
+            [-1, 0, 100, 0, 50, 100], 3, 2, max_dimension=2
+        )
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual((width, height), (2, 1))
+        self.assertEqual(struct.unpack(">II", png[16:24]), (2, 1))
+
+    def test_live_map_save_uses_nav2_and_reports_output_files(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(server, "MAP_OUTPUT", Path(directory) / "latest"), \
+             mock.patch("server.subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="saved", stderr="")
+            server.MAP_OUTPUT.with_suffix(".yaml").write_text("image: latest.pgm\n")
+            server.MAP_OUTPUT.with_suffix(".pgm").write_bytes(b"P5\n")
+            result = server.save_live_map()
+        self.assertTrue(result["ok"])
+        self.assertIn("map_saver_cli", run.call_args.args[0])
+
+    def test_navigation_pose_payload_converts_yaw_to_quaternion(self):
+        pose = server.navigation_pose_payload(1.25, -0.5, math.pi / 2)
+        self.assertEqual(pose["header"]["frame_id"], "map")
+        self.assertEqual(pose["pose"]["position"]["x"], 1.25)
+        self.assertAlmostEqual(pose["pose"]["orientation"]["z"], math.sqrt(0.5), places=5)
+
+    def test_navigation_goal_uses_nav2_action(self):
+        process = mock.Mock()
+        process.poll.return_value = 0
+        action_info = mock.Mock(returncode=0, stdout="Action servers: 1\n", stderr="")
+        with mock.patch("server.navigation_preflight"), \
+             mock.patch("server.robot_telemetry", return_value={"navigation": {"state": "idle"}}), \
+             mock.patch("server.subprocess.run", return_value=action_info), \
+             mock.patch("server.subprocess.Popen", return_value=process) as popen:
+            result = server.navigation_command("goal", 1.0, 2.0, 0.0)
+        self.assertTrue(result["ok"])
+        self.assertIn("/navigate_to_pose", popen.call_args.args[0])
+
+    def test_navigation_waypoints_use_installed_follower_action(self):
+        process = mock.Mock()
+        process.poll.return_value = 0
+        route = [
+            {"x": 1.0, "y": 2.0, "yaw": 0.0},
+            {"x": 3.0, "y": 4.0, "yaw": math.pi / 2},
+        ]
+        action_info = mock.Mock(returncode=0, stdout="Action servers: 1\n", stderr="")
+        with mock.patch("server.navigation_preflight"), \
+             mock.patch("server.robot_telemetry", return_value={"navigation": {"state": "idle"}}), \
+             mock.patch("server.subprocess.run", return_value=action_info), \
+             mock.patch("server.subprocess.Popen", return_value=process) as popen:
+            result = server.navigation_command("waypoints", waypoints=route)
+        command = popen.call_args.args[0]
+        self.assertEqual(result["count"], 2)
+        self.assertIn("/follow_waypoints", command)
+        self.assertIn("nav2_msgs/action/FollowWaypoints", command)
+        self.assertIn('"poses":', command[5])
+
+    def test_empty_waypoint_route_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "at least one waypoint"):
+            server.navigation_command("waypoints", waypoints=[])
+
+    def test_navigation_rejects_goal_when_action_server_is_absent(self):
+        action_info = mock.Mock(returncode=0, stdout="Action servers: 0\n", stderr="")
+        with mock.patch("server.navigation_preflight"), mock.patch("server.subprocess.run", return_value=action_info):
+            with self.assertRaisesRegex(RuntimeError, "Nav2 is not ready"):
+                server.navigation_command("goal", 1.0, 2.0, 0.0)
+
+    def test_replacing_active_route_cancels_before_new_target(self):
+        process = mock.Mock(pid=123)
+        process.poll.return_value = None
+        replacement = mock.Mock()
+        replacement.poll.return_value = 0
+        action_info = mock.Mock(returncode=0, stdout="Action servers: 1\n", stderr="")
+        with mock.patch.object(server, "NAVIGATION_GOAL_PROCESS", process), \
+             mock.patch("server.navigation_preflight"), \
+             mock.patch("server.robot_telemetry", return_value={"navigation": {"state": "navigating"}}), \
+             mock.patch("server.navigation_action_available", return_value=True), \
+             mock.patch("server.cancel_navigation_actions") as cancel, \
+             mock.patch("server.os.killpg"), \
+             mock.patch("server.subprocess.Popen", return_value=replacement):
+            server.navigation_command("goal", 1, 2, 0)
+        cancel.assert_called_once_with(False)
+
+    def test_cancel_contacts_all_actions_and_zeroes_motion(self):
+        completed = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch("server.subprocess.run", return_value=completed) as run:
+            contacted = server.cancel_navigation_actions(True)
+        self.assertEqual(contacted, ["navigate_to_pose", "follow_waypoints", "navigate_through_poses"])
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertTrue(any("/cmd_vel" in command for command in commands))
+
+    def test_navigation_preflight_requires_map_and_fresh_localization(self):
+        with mock.patch("server.robot_telemetry", return_value={"available": True, "map": {"available": False}}):
+            with self.assertRaisesRegex(RuntimeError, "map is not loaded"):
+                server.navigation_preflight(False)
+        no_amcl = {"available": True, "map": {"available": True}, "ros_graph": {"names": ["/map_server"]}}
+        with mock.patch("server.robot_telemetry", return_value=no_amcl):
+            with self.assertRaisesRegex(RuntimeError, "AMCL is not ready"):
+                server.navigation_preflight(False, require_amcl=True)
+        stale = {
+            "available": True, "map": {"available": True},
+            "map_pose": {"available": True, "updated": time.time() - 10},
+        }
+        with mock.patch("server.robot_telemetry", return_value=stale):
+            with self.assertRaisesRegex(RuntimeError, "wait for LOCALIZED"):
+                server.navigation_preflight(True)
+
+    def test_navigation_library_persists_named_targets_and_routes(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(server, "NAVIGATION_LIBRARY", Path(directory) / "library.json"):
+            target = server.save_navigation_item("Kitchen", "target", {"x": 1, "y": 2, "yaw": 0.5})
+            route = server.save_navigation_item("Patrol", "route", waypoints=[{"x": 3, "y": 4, "yaw": 1}])
+            self.assertEqual(["Kitchen", "Patrol"], [item["name"] for item in route["items"]])
+            self.assertEqual("target", target["item"]["kind"])
+            restarted = server.navigation_library()
+            self.assertEqual(2, len(restarted["items"]))
+            deleted = server.delete_navigation_item("Kitchen", "target")
+            self.assertEqual(["Patrol"], [item["name"] for item in deleted["items"]])
+
+    def test_navigation_path_and_feedback_are_cached(self):
+        class Collector:
+            data = {"navigation_path": {"sequence": 2}, "navigation": {}}
+            def touch(self): self.touched = True
+
+        collector = Collector()
+        path = telemetry.NavigationPath()
+        for x, y in ((0.0, 0.0), (1.0, 2.0), (3.0, 4.0)):
+            stamped = PoseStamped()
+            stamped.pose.position.x = x
+            stamped.pose.position.y = y
+            path.poses.append(stamped)
+        telemetry.TelemetryNode.on_navigation_path(collector, path)
+        self.assertEqual([[0.0, 0.0], [1.0, 2.0], [3.0, 4.0]], collector.data["navigation_path"]["points"])
+        feedback = telemetry.FollowWaypoints.Impl.FeedbackMessage()
+        feedback.feedback.current_waypoint = 2
+        telemetry.TelemetryNode.on_waypoint_feedback(collector, feedback)
+        self.assertEqual(2, collector.data["navigation"]["current_waypoint"])
+
+    def test_terminal_navigation_status_does_not_stick_forever(self):
+        collector = mock.Mock()
+        collector.data = {
+            "navigation": {
+                "available": True, "state": "failed", "label": "NAVIGATION FAILED",
+                "action": "goal", "updated": time.time() - 20,
+            }
+        }
+        telemetry.TelemetryNode.refresh_navigation(collector)
+        self.assertEqual("idle", collector.data["navigation"]["state"])
+        self.assertEqual("READY FOR TARGET", collector.data["navigation"]["label"])
 
     def test_roboeyes_mood_command_is_recorded(self):
         class Logger:
@@ -125,6 +276,14 @@ class TelemetryMathTests(unittest.TestCase):
 
 
 class ServerParsingTests(unittest.TestCase):
+    def test_voice_wake_publishes_dashboard_event(self):
+        with mock.patch("server.subprocess.run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout="published", stderr="")
+            self.assertEqual({"ok": True}, server.wake_voice())
+        command = run.call_args.args[0]
+        self.assertIn("/dashboard_wakeup", command)
+        self.assertIn("std_msgs/msg/Bool", command)
+
     def test_service_proxy_allows_clean_shutdown_window(self):
         source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
         self.assertIn("HTTPConnection(SERVICE_MANAGER_HOST, SERVICE_MANAGER_PORT, timeout=30)", source)
@@ -132,7 +291,7 @@ class ServerParsingTests(unittest.TestCase):
     def test_exit_uses_service_manager_to_stop_the_owned_kiosk(self):
         source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
         self.assertIn('"/v1/services/kiosk/stop"', source)
-        self.assertIn("Stop the kiosk through its owner", source)
+        self.assertIn("Stop the native QML kiosk through its process owner", source)
 
     def test_ros_summary_uses_fresh_collector_graph_without_cli(self):
         graph = {"ros_graph": {"online": True, "nodes": 4, "updated": time.time()}}

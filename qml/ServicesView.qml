@@ -38,6 +38,11 @@ Item {
         for (var i = 0; i < list.length; ++i) { var value = rank[list[i].state] || 0; if (value > highest) { highest = value; state = list[i].state } }
         return state
     }
+    function modeState(ids) {
+        var list = rows(ids)
+        for (var i = 0; i < list.length; ++i) if (["running", "external", "starting"].includes(list[i].state)) return list[i].state
+        return worst(ids)
+    }
     function modeDetail(ids) { var list = rows(ids), active = []; for (var i = 0; i < list.length; ++i) if (["running", "external", "starting", "degraded", "failed"].includes(list[i].state)) active.push(list[i].name); return active.length ? active.join(" · ") : "Not active" }
     function actionFor(service) { return service && (service.state === "stopped" || service.state === "failed") ? "start" : "stop" }
     ColumnLayout { anchors.fill: parent; spacing: 12
@@ -81,7 +86,7 @@ Item {
                             ["➤", "NAVIGATION", root.navigationIds, "nav2", root.modeDetail(root.navigationIds)],
                             ["◇", "ROAD NETWORK", ["road_network"], "road_network", root.modeDetail(["road_network"])]
                         ]
-                            delegate: Rectangle { width: parent.width; height: 54; radius: 9; color: "#091c2b"; border.color: root.color(root.worst(modelData[2])); property var target: root.byId(modelData[3])
+                            delegate: Rectangle { width: parent.width; height: 54; radius: 9; color: "#091c2b"; border.color: root.color(root.modeState(modelData[2])); property var target: root.byId(modelData[3])
                                 MouseArea { anchors.fill: parent; z: 0; cursorShape: Qt.PointingHandCursor; onClicked: {
                                     if (modelData[1] === "MAPPING") root.openMode("MAPPING", root.mappingIds.concat(root.mappingActionIds))
                                     else if (modelData[1] === "NAVIGATION") root.openMode("NAVIGATION", root.navigationIds)
@@ -93,15 +98,15 @@ Item {
                                     Text { text: modelData[4]; color: "#7899ae"; font.pixelSize: 10; width: parent.width; elide: Text.ElideRight }
                                 }
                                 Button { z: 1; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: 105; height: 38; enabled: target && !["starting", "stopping", "unavailable"].includes(target.state)
-                                    text: (modelData[1] === "MAPPING" || modelData[1] === "NAVIGATION") ? "SELECT" : (root.worst(modelData[2]) === "stopped" ? "START" : String(root.worst(modelData[2])).toUpperCase())
+                                    text: (modelData[1] === "MAPPING" || modelData[1] === "NAVIGATION") ? "SELECT" : (root.modeState(modelData[2]) === "stopped" ? "START" : String(root.modeState(modelData[2])).toUpperCase())
                                     onClicked: {
                                         if (modelData[1] === "STANDARD") root.startStandard()
                                         else if (modelData[1] === "MAPPING") root.openMode("MAPPING", root.mappingIds.concat(root.mappingActionIds))
                                         else if (modelData[1] === "NAVIGATION") root.openMode("NAVIGATION", root.navigationIds)
                                         else if (target) root.serviceAction(target.id, root.worst(modelData[2]) === "stopped" ? "start" : "stop")
                                     }
-                                    contentItem: Text { text: parent.text; color: parent.enabled ? root.color(root.worst(modelData[2])) : "#637b8a"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                                    background: Rectangle { radius: 7; color: "#0a2334"; border.color: parent.enabled ? root.color(root.worst(modelData[2])) : "#405464" }
+                                    contentItem: Text { text: parent.text; color: parent.enabled ? root.color(root.modeState(modelData[2])) : "#637b8a"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    background: Rectangle { radius: 7; color: "#0a2334"; border.color: parent.enabled ? root.color(root.modeState(modelData[2])) : "#405464" }
                                 }
                             }
                         }

@@ -1,4 +1,3 @@
-import json
 import tempfile
 import time
 import unittest
@@ -9,34 +8,12 @@ import service_manager
 
 
 class ServiceCatalogTests(unittest.TestCase):
-    def test_frontend_selector_persists_qml_and_keeps_webkit_as_default(self):
-        with tempfile.TemporaryDirectory() as directory:
-            state = Path(directory)
-            with mock.patch.object(service_manager, "FRONTEND_FILE", state / "frontend.json"), \
-                 mock.patch.object(service_manager, "CATALOG", dict(service_manager.CATALOG)):
-                manager = service_manager.ServiceManager(state)
-                self.assertEqual("web", manager.frontend()["selected"])
-                with mock.patch.object(manager, "status", return_value={"state": "stopped"}):
-                    result = manager.set_frontend("qml")
-                self.assertEqual("qml", result["selected"])
-                self.assertEqual("Qt/QML", service_manager.CATALOG["kiosk"].detail["frontend"])
-                self.assertEqual("qml", json.loads((state / "frontend.json").read_text())["frontend"])
-
-    def test_qml_recovery_switches_to_webkit_only_after_a_failed_kiosk(self):
-        with tempfile.TemporaryDirectory() as directory:
-            state = Path(directory)
-            frontend_file = state / "frontend.json"
-            frontend_file.write_text('{"frontend": "qml"}\n')
-            with mock.patch.object(service_manager, "FRONTEND_FILE", frontend_file), \
-                 mock.patch.object(service_manager, "CATALOG", dict(service_manager.CATALOG)), \
-                 mock.patch("service_manager.time.sleep"), \
-                 mock.patch.object(service_manager.ServiceManager, "status", return_value={"state": "failed"}), \
-                 mock.patch.object(service_manager.ServiceManager, "start") as start:
-                manager = service_manager.ServiceManager(state)
-                manager._recover_qml_kiosk()
-                self.assertEqual("web", json.loads(frontend_file.read_text())["frontend"])
-                self.assertEqual("WebKit", service_manager.CATALOG["kiosk"].detail["frontend"])
-                start.assert_called_once_with("kiosk")
+    def test_kiosk_is_native_qml_only(self):
+        kiosk = service_manager.CATALOG["kiosk"]
+        self.assertIn("qml-kiosk.sh", kiosk.command)
+        self.assertEqual("Qt/QML", kiosk.detail["frontend"])
+        self.assertNotIn("webkit", kiosk.command.lower())
+        self.assertFalse(hasattr(service_manager.ServiceManager, "set_frontend"))
 
     def test_catalog_covers_startup_and_documented_modes(self):
         required = {
@@ -52,6 +29,17 @@ class ServiceCatalogTests(unittest.TestCase):
         self.assertTrue(all((item.command and item.process_pattern) or item.children for item in service_manager.CATALOG.values()))
         self.assertEqual(("camera", "lidar"), service_manager.CATALOG["base"].children)
         self.assertEqual(("tracker", "pcl_segment", "waste_detect"), service_manager.CATALOG["vision"].children)
+        self.assertIn("cartographer_ros", service_manager.REQUIRED_PACKAGES["cartographer"])
+        self.assertIn(str(service_manager.MAP_PREFIX), service_manager.CATALOG["save_map"].command)
+        self.assertIn("/slam_toolbox/serialize_map", service_manager.CATALOG["save_pose_graph"].command)
+        self.assertIn(f"map:={service_manager.MAP_PREFIX}.yaml", service_manager.CATALOG["nav2"].command)
+        self.assertIn("use_composition:=False", service_manager.CATALOG["nav2"].command)
+        self.assertIn("model_tf", service_manager.CATALOG["nav2"].dependencies)
+        self.assertIn("cartographer_ros", service_manager.REQUIRED_PACKAGES["cartographer_localization"])
+        self.assertEqual(
+            (str(service_manager.MAP_PREFIX.with_suffix(".yaml")), str(service_manager.MAP_PREFIX.with_suffix(".pgm"))),
+            service_manager.REQUIRED_PATHS["nav2"],
+        )
 
     def test_manual_control_interfaces_are_safe_and_exclusive(self):
         remote = service_manager.CATALOG["remote_control"]
@@ -293,13 +281,29 @@ class ServiceCatalogTests(unittest.TestCase):
 
     def test_asr_command_provides_its_native_library_path(self):
         command = service_manager.CATALOG["asr"].command
-        self.assertIn("/home/jetson/software/vioce_toolbox_lib", command)
+        self.assertIn(str(service_manager.ASR_LIB_DIR), command)
         self.assertIn("LD_LIBRARY_PATH", command)
 
     def test_manager_unit_prevents_privilege_escalation(self):
         unit = (Path(__file__).resolve().parents[1] / "robot-service-manager.service").read_text(encoding="utf-8")
         self.assertIn("NoNewPrivileges=yes", unit)
         self.assertIn("UMask=0077", unit)
+        self.assertIn("EnvironmentFile=-%h/.config/m3pro-dashboard.env", unit)
+        self.assertNotIn("/home/jetson", unit)
+
+    def test_installation_files_are_user_portable(self):
+        root = Path(__file__).resolve().parents[1]
+        portable_files = (
+            "install-dashboard.sh", "verify-installation.sh", "run-service-manager.sh",
+            "launch-dashboard.sh", "qml-kiosk.sh", "qml-eyes.sh",
+            "manual-control-terminal.sh", "robot-service-manager.service",
+        )
+        for name in portable_files:
+            self.assertNotIn("/home/jetson", (root / name).read_text(encoding="utf-8"), name)
+        installer = (root / "install-dashboard.sh").read_text(encoding="utf-8")
+        self.assertIn("M3_MAP_OUTPUT", installer)
+        self.assertIn("nav2_map_server", installer)
+        self.assertIn("systemctl --user enable --now robot-service-manager.service", installer)
 
 
 if __name__ == "__main__":

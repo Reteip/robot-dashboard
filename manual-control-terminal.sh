@@ -5,6 +5,8 @@
 set -euo pipefail
 
 mode="${1:-}"
+robot_ws="${M3_ROBOT_WS:-${HOME}/M3Pro_ws}"
+joy_control="${M3_JOY_CONTROL:-${HOME}/joy_control/start_joy_controller.py}"
 export DISPLAY="${DISPLAY:-:0}"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=${XDG_RUNTIME_DIR}/bus}"
@@ -20,12 +22,12 @@ case "$mode" in
     remote)
         # The gamepad controller already owns a small native status window;
         # launching it directly avoids an empty terminal sitting behind it.
-        source /home/jetson/M3Pro_ws/startup/ros-env.sh
-        exec /usr/bin/python3 /home/jetson/joy_control/start_joy_controller.py
+        source "${robot_ws}/startup/ros-env.sh"
+        exec /usr/bin/python3 "${joy_control}"
         ;;
     keyboard)
         exec /usr/bin/gnome-terminal --wait --title="M3 Pro Keyboard Control" -- bash -lc '
-            source /home/jetson/M3Pro_ws/startup/ros-env.sh
+            source "${M3_ROBOT_WS:-${HOME}/M3Pro_ws}/startup/ros-env.sh"
             exec ros2 run yahboomcar_ctrl yahboom_keyboard
         '
         ;;

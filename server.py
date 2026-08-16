@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import json
 import fcntl
+import hashlib
+import math
 import os
 import re
 import shutil
@@ -15,8 +17,9 @@ import struct
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
@@ -32,12 +35,39 @@ HISTORY_SAMPLE_SECONDS = 5
 RAW_RETENTION_SECONDS = 30 * 24 * 60 * 60
 SUMMARY_RETENTION_SECONDS = 3 * 365 * 24 * 60 * 60
 HISTORY_DATABASE = Path(os.environ.get("M3_DASHBOARD_DB", ROOT / "data" / "telemetry.sqlite3"))
+MAP_IMAGE = Path(os.environ.get("M3_MAP_IMAGE", "/tmp/m3-dashboard-map.png"))
+TELEMETRY_CACHE = Path(os.environ.get("M3_TELEMETRY_CACHE", "/tmp/m3-dashboard-telemetry.json"))
+MAP_OUTPUT = Path(os.environ.get("M3_MAP_OUTPUT", Path.home() / "map/latest"))
+NAVIGATION_LIBRARY = Path(os.environ.get(
+    "M3_NAVIGATION_LIBRARY", Path.home() / ".local/state/m3pro/navigation-library.json"
+))
 HISTORY_COLUMNS = (
     "timestamp", "battery_voltage", "battery_percent", "cpu_percent",
     "gpu_percent", "memory_percent", "temperature_c", "jetson_power_w",
 )
 EYES_LOCK = threading.Lock()
 EYES_PROCESS: subprocess.Popen[str] | None = None
+NAVIGATION_LOCK = threading.Lock()
+NAVIGATION_LIBRARY_LOCK = threading.RLock()
+NAVIGATION_GOAL_PROCESS: subprocess.Popen[str] | None = None
+
+
+def wake_voice() -> dict[str, bool]:
+    """Trigger the ASR wake path from the local fullscreen dashboard."""
+    try:
+        result = subprocess.run(
+            [
+                "ros2", "topic", "pub", "--once", "/dashboard_wakeup",
+                "std_msgs/msg/Bool", "{data: true}",
+            ],
+            capture_output=True, text=True, timeout=8, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RuntimeError(f"Voice wake unavailable: {error}") from error
+    if result.returncode:
+        detail = " ".join((result.stderr or result.stdout or "ROS publish failed").split())
+        raise RuntimeError(f"Voice wake unavailable: {detail[-240:]}")
+    return {"ok": True}
 
 
 def eyes_kiosk_state() -> dict[str, bool]:
@@ -73,6 +103,248 @@ def close_eyes_kiosk() -> dict[str, bool]:
         try: os.killpg(process.pid, signal.SIGTERM)
         except ProcessLookupError: pass
     return {"active": False}
+
+
+def save_live_map() -> dict[str, object]:
+    """Save the current /map without stopping the active mapper."""
+    MAP_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        result = subprocess.run(
+            ["ros2", "run", "nav2_map_server", "map_saver_cli", "-f", str(MAP_OUTPUT), "--free", "0.196", "--occ", "0.65"],
+            capture_output=True, text=True, timeout=25, check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError("Map save timed out; verify that /map is publishing") from error
+    except OSError as error:
+        raise RuntimeError(f"Map saver unavailable: {error}") from error
+    yaml_path, image_path = MAP_OUTPUT.with_suffix(".yaml"), MAP_OUTPUT.with_suffix(".pgm")
+    if result.returncode or not yaml_path.is_file() or not image_path.is_file():
+        message = " ".join((result.stderr or result.stdout or "Map save failed").split())[-300:]
+        raise RuntimeError(message)
+    return {"ok": True, "yaml": str(yaml_path), "image": str(image_path), "saved_at": int(time.time())}
+
+
+def navigation_pose_payload(x: float, y: float, yaw: float) -> dict[str, object]:
+    return {
+        "header": {"frame_id": "map"},
+        "pose": {
+            "position": {"x": round(x, 4), "y": round(y, 4), "z": 0.0},
+            "orientation": {"x": 0.0, "y": 0.0, "z": round(math.sin(yaw / 2), 6), "w": round(math.cos(yaw / 2), 6)},
+        },
+    }
+
+
+def navigation_library() -> dict[str, object]:
+    """Load portable named goals and waypoint routes from dashboard state."""
+    empty: dict[str, object] = {"version": 1, "map_id": navigation_map_id(), "items": []}
+    with NAVIGATION_LIBRARY_LOCK:
+        try:
+            payload = json.loads(NAVIGATION_LIBRARY.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return empty
+    items = payload.get("items", []) if isinstance(payload, dict) else []
+    return {"version": 1, "map_id": navigation_map_id(), "items": items if isinstance(items, list) else []}
+
+
+def navigation_map_id() -> str:
+    digest = hashlib.sha256()
+    try:
+        digest.update(MAP_OUTPUT.with_suffix(".yaml").read_bytes())
+        digest.update(MAP_OUTPUT.with_suffix(".pgm").read_bytes())
+    except OSError:
+        return ""
+    return digest.hexdigest()[:16]
+
+
+def save_navigation_item(name: str, kind: str, pose: object = None, waypoints: object = None) -> dict[str, object]:
+    name = " ".join(str(name).split())[:48]
+    if not name:
+        raise ValueError("Enter a name before saving")
+    if kind not in ("target", "route"):
+        raise ValueError("Navigation item must be a target or route")
+    raw_points = [pose] if kind == "target" else waypoints
+    if not isinstance(raw_points, list) or not raw_points or len(raw_points) > 100:
+        raise ValueError("Select a target or add route waypoints before saving")
+    points = []
+    for index, point in enumerate(raw_points):
+        if not isinstance(point, dict):
+            raise ValueError(f"Point {index + 1} is invalid")
+        values = {key: float(point.get(key, 0.0)) for key in ("x", "y", "yaw")}
+        if not all(math.isfinite(value) for value in values.values()):
+            raise ValueError(f"Point {index + 1} coordinates must be finite")
+        points.append({key: round(value, 5) for key, value in values.items()})
+    with NAVIGATION_LIBRARY_LOCK:
+        try:
+            payload = json.loads(NAVIGATION_LIBRARY.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payload = {"version": 1, "items": []}
+        items = payload.get("items", []) if isinstance(payload, dict) else []
+        if not isinstance(items, list):
+            items = []
+        item = {"name": name, "kind": kind, "points": points, "map_id": navigation_map_id(), "updated": int(time.time())}
+        items = [existing for existing in items if not (
+            isinstance(existing, dict) and existing.get("name") == name and existing.get("kind") == kind
+        )]
+        items.append(item)
+        NAVIGATION_LIBRARY.parent.mkdir(parents=True, exist_ok=True)
+        temporary = NAVIGATION_LIBRARY.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"version": 1, "items": items}, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, NAVIGATION_LIBRARY)
+    return {"ok": True, "item": item, "items": items}
+
+
+def delete_navigation_item(name: str, kind: str) -> dict[str, object]:
+    with NAVIGATION_LIBRARY_LOCK:
+        library = navigation_library()
+        items = [item for item in library["items"] if not (
+            isinstance(item, dict) and item.get("name") == name and item.get("kind") == kind
+        )]
+        NAVIGATION_LIBRARY.parent.mkdir(parents=True, exist_ok=True)
+        temporary = NAVIGATION_LIBRARY.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"version": 1, "items": items}, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, NAVIGATION_LIBRARY)
+    return {"ok": True, "items": items}
+
+
+def navigation_action_available(action_name: str) -> bool:
+    try:
+        result = subprocess.run(
+            ["ros2", "action", "info", action_name], capture_output=True,
+            text=True, timeout=8, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and re.search(r"Action servers:\s*[1-9]", result.stdout or "") is not None
+
+
+def navigation_preflight(require_localization: bool, require_amcl: bool = False) -> None:
+    telemetry = robot_telemetry()
+    if not telemetry.get("available"):
+        raise RuntimeError("Robot telemetry is not ready; wait for the dashboard collector")
+    map_data = telemetry.get("map", {})
+    if not isinstance(map_data, dict) or not map_data.get("available"):
+        raise RuntimeError("Navigation map is not loaded")
+    graph = telemetry.get("ros_graph", {})
+    names = graph.get("names", []) if isinstance(graph, dict) else []
+    if require_amcl and "/amcl" not in names:
+        raise RuntimeError("AMCL is not ready; start Navigation before setting the start pose")
+    if require_localization:
+        pose = telemetry.get("map_pose", {})
+        pose_fresh = isinstance(pose, dict) and pose.get("available") and time.time() - float(pose.get("updated", 0)) < 3
+        if not pose_fresh:
+            raise RuntimeError("Set the robot start pose and wait for LOCALIZED before navigating")
+
+
+def cancel_navigation_actions(publish_zero: bool) -> list[str]:
+    """Cancel every dashboard-supported Nav2 action, including orphaned CLI goals."""
+    cancel_request = {"goal_info": {"goal_id": {"uuid": [0] * 16}, "stamp": {"sec": 0, "nanosec": 0}}}
+    action_names = ("navigate_to_pose", "follow_waypoints", "navigate_through_poses")
+
+    def cancel_one(action_name: str) -> str | None:
+        try:
+            result = subprocess.run(
+                ["ros2", "service", "call", f"/{action_name}/_action/cancel_goal", "action_msgs/srv/CancelGoal", json.dumps(cancel_request)],
+                capture_output=True, text=True, timeout=8, check=False,
+            )
+            if result.returncode == 0:
+                return action_name
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return None
+
+    # Fresh ROS CLI processes need DDS discovery time. Contact all servers in
+    # parallel so cancellation remains comfortably inside the UI timeout.
+    with ThreadPoolExecutor(max_workers=len(action_names)) as executor:
+        contacted = [name for name in executor.map(cancel_one, action_names) if name]
+    if publish_zero:
+        try:
+            subprocess.run(
+                ["ros2", "topic", "pub", "--once", "/cmd_vel", "geometry_msgs/msg/Twist", "{}"],
+                capture_output=True, text=True, timeout=4, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    return contacted
+
+
+def navigation_command(
+    action: str, x: float = 0.0, y: float = 0.0, yaw: float = 0.0,
+    waypoints: list[dict[str, object]] | None = None,
+) -> dict[str, object]:
+    """Set AMCL pose, send a Nav2 goal/waypoint route, or cancel motion."""
+    global NAVIGATION_GOAL_PROCESS
+    if not all(math.isfinite(value) for value in (x, y, yaw)):
+        raise ValueError("Navigation coordinates must be finite")
+    pose = navigation_pose_payload(x, y, yaw)
+    if action == "initial-pose":
+        navigation_preflight(False, require_amcl=True)
+        covariance = [0.0] * 36
+        covariance[0] = covariance[7] = 0.25
+        covariance[35] = 0.0685
+        message = {"header": pose["header"], "pose": {"pose": pose["pose"], "covariance": covariance}}
+        command = ["ros2", "topic", "pub", "--once", "/initialpose", "geometry_msgs/msg/PoseWithCovarianceStamped", json.dumps(message)]
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=8, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError(f"Could not set initial pose: {error}") from error
+        if result.returncode:
+            raise RuntimeError("Could not set initial pose: " + " ".join((result.stderr or result.stdout).split())[-240:])
+        return {"ok": True, "action": action, "x": x, "y": y, "yaw": yaw}
+    if action in ("goal", "waypoints"):
+        if action == "goal":
+            goal = {"pose": pose}
+            action_name, action_type, label = "/navigate_to_pose", "nav2_msgs/action/NavigateToPose", "navigation goal"
+            count = 1
+        else:
+            if not isinstance(waypoints, list) or not waypoints:
+                raise ValueError("Add at least one waypoint before starting the route")
+            if len(waypoints) > 100:
+                raise ValueError("A route can contain at most 100 waypoints")
+            poses = []
+            for index, waypoint in enumerate(waypoints):
+                if not isinstance(waypoint, dict):
+                    raise ValueError(f"Waypoint {index + 1} is invalid")
+                values = tuple(float(waypoint.get(key, 0.0)) for key in ("x", "y", "yaw"))
+                if not all(math.isfinite(value) for value in values):
+                    raise ValueError(f"Waypoint {index + 1} coordinates must be finite")
+                poses.append(navigation_pose_payload(*values))
+            goal = {"poses": poses}
+            action_name, action_type, label = "/follow_waypoints", "nav2_msgs/action/FollowWaypoints", "waypoint route"
+            count = len(poses)
+        navigation_preflight(True)
+        if not navigation_action_available(action_name):
+            raise RuntimeError(f"Nav2 is not ready: {action_name} has no action server")
+        with NAVIGATION_LOCK:
+            replacing_active_goal = NAVIGATION_GOAL_PROCESS is not None and NAVIGATION_GOAL_PROCESS.poll() is None
+            telemetry_navigation = robot_telemetry().get("navigation", {})
+            replacing_active_goal = replacing_active_goal or (
+                isinstance(telemetry_navigation, dict)
+                and telemetry_navigation.get("state") in ("accepted", "navigating", "canceling")
+            )
+            if NAVIGATION_GOAL_PROCESS is not None and NAVIGATION_GOAL_PROCESS.poll() is None:
+                try: os.killpg(NAVIGATION_GOAL_PROCESS.pid, signal.SIGTERM)
+                except ProcessLookupError: pass
+            if replacing_active_goal:
+                cancel_navigation_actions(False)
+            try:
+                log = (ROOT / "data" / "navigation-goal.log").open("a", encoding="utf-8")
+                NAVIGATION_GOAL_PROCESS = subprocess.Popen(
+                    ["ros2", "action", "send_goal", action_name, action_type, json.dumps(goal), "--feedback"],
+                    cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT, start_new_session=True, text=True,
+                )
+                log.close()
+            except OSError as error:
+                raise RuntimeError(f"Could not send {label}: {error}") from error
+        return {"ok": True, "action": action, "count": count, "x": x, "y": y, "yaw": yaw}
+    if action == "cancel":
+        with NAVIGATION_LOCK:
+            if NAVIGATION_GOAL_PROCESS is not None and NAVIGATION_GOAL_PROCESS.poll() is None:
+                try: os.killpg(NAVIGATION_GOAL_PROCESS.pid, signal.SIGTERM)
+                except ProcessLookupError: pass
+            NAVIGATION_GOAL_PROCESS = None
+        contacted = cancel_navigation_actions(True)
+        return {"ok": True, "action": action, "cancel_services": contacted, "motion_zeroed": True}
+    raise ValueError("Unknown navigation action")
 
 
 class HistoryBuffer:
@@ -545,7 +817,7 @@ def network_summary() -> dict[str, object]:
     wifi_connected = bool(wifi_interface and read_text(f"/sys/class/net/{wifi_interface}/operstate") == "up" and (ssid or wifi_ip))
     try:
         speed_mbps = int(read_text(f"/sys/class/net/{active}/speed")) if active else None
-        if speed_mbps <= 0:
+        if speed_mbps is not None and speed_mbps <= 0:
             speed_mbps = None
     except ValueError:
         speed_mbps = None
@@ -595,7 +867,7 @@ def robot_telemetry() -> dict[str, object]:
         "events": {"sequence": 0, "values": []},
     }
     try:
-        data = json.loads(Path("/tmp/m3-dashboard-telemetry.json").read_text(encoding="utf-8"))
+        data = json.loads(TELEMETRY_CACHE.read_text(encoding="utf-8"))
         alive = float(data.get("collector_alive", 0))
         data["available"] = time.time() - alive < 3
         return data
@@ -688,7 +960,7 @@ def status() -> dict[str, object]:
             "name": "KruitbosRos",
             "platform": "Yahboom ROS 2 Robot",
             "serial": socket.gethostname().upper(),
-            "software": read_text("/home/jetson/Version.txt", "Version unavailable"),
+            "software": read_text(str(Path.home() / "Version.txt"), "Version unavailable"),
         },
         "system": system,
         "network": network_summary(),
@@ -699,21 +971,37 @@ def status() -> dict[str, object]:
     }
 
 
-class Handler(SimpleHTTPRequestHandler):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, directory=str(ROOT), **kwargs)
-
+class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         route = self.path.split("?", 1)[0]
+        if route == "/api/map.png":
+            try:
+                payload = MAP_IMAGE.read_bytes()
+            except OSError:
+                self.send_error(404, "No live occupancy map")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if route == "/api/services" or (route.startswith("/api/services/") and route.endswith("/logs")):
             manager_path = "/v1/services" + route.removeprefix("/api/services")
             self.proxy_service_manager("GET", manager_path)
             return
-        if route == "/api/frontend":
-            self.proxy_service_manager("GET", "/v1/frontend")
-            return
         if route == "/api/network/modes":
             self.proxy_service_manager("GET", "/v1/network/modes")
+            return
+        if route == "/api/navigation/library":
+            payload = json.dumps(navigation_library()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
             return
         if route == "/api/status":
             payload = json.dumps(status()).encode("utf-8")
@@ -785,7 +1073,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
-        super().do_GET()
+        self.send_error(404)
 
     def do_POST(self) -> None:
         route = self.path.split("?", 1)[0]
@@ -793,14 +1081,96 @@ class Handler(SimpleHTTPRequestHandler):
         if origin and not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost)(?::\d+)?", origin):
             self.send_error(403, "Cross-origin control request rejected")
             return
-        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route in ("/api/service-stack/stop", "/api/frontend", "/api/network/modes"):
+        if route == "/api/voice/wake":
+            if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+                self.send_error(415, "Voice wake requires application/json")
+                return
+            try:
+                payload = json.dumps(wake_voice()).encode("utf-8")
+                status_code = 200
+            except RuntimeError as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 409
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route == "/api/map/save":
+            if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+                self.send_error(415, "Map save requires application/json")
+                return
+            try:
+                payload = json.dumps(save_live_map()).encode("utf-8")
+                status_code = 200
+            except RuntimeError as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 409
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route in ("/api/navigation/initial-pose", "/api/navigation/goal", "/api/navigation/waypoints", "/api/navigation/cancel"):
+            if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+                self.send_error(415, "Navigation control requires application/json")
+                return
+            try:
+                length = min(int(self.headers.get("Content-Length", "0")), 65536)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                action = route.rsplit("/", 1)[-1]
+                result = navigation_command(
+                    action, float(body.get("x", 0)), float(body.get("y", 0)),
+                    float(body.get("yaw", 0)), body.get("waypoints"),
+                )
+                payload = json.dumps(result).encode("utf-8")
+                status_code = 200
+            except (RuntimeError, ValueError, TypeError, json.JSONDecodeError) as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 409
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route in ("/api/navigation/library/save", "/api/navigation/library/delete"):
+            if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+                self.send_error(415, "Navigation library control requires application/json")
+                return
+            try:
+                length = min(int(self.headers.get("Content-Length", "0")), 65536)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if route.endswith("/save"):
+                    result = save_navigation_item(
+                        body.get("name", ""), body.get("kind", ""), body.get("pose"), body.get("waypoints"),
+                    )
+                else:
+                    result = delete_navigation_item(str(body.get("name", "")), str(body.get("kind", "")))
+                payload = json.dumps(result).encode("utf-8")
+                status_code = 200
+            except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 409
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route in ("/api/service-stack/stop", "/api/network/modes"):
             if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
                 self.send_error(415, "Service controls require application/json")
                 return
             manager_path = route.replace("/api/services", "/v1/services", 1)
             manager_path = manager_path.replace("/api/service-profiles", "/v1/profiles", 1)
             manager_path = manager_path.replace("/api/service-stack", "/v1/stack", 1)
-            manager_path = manager_path.replace("/api/frontend", "/v1/frontend", 1)
             manager_path = manager_path.replace("/api/network/modes", "/v1/network/modes", 1)
             length = min(int(self.headers.get("Content-Length", "0")), 4096)
             self.proxy_service_manager("POST", manager_path, self.rfile.read(length))
@@ -822,13 +1192,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(payload)
 
             def close_dashboard() -> None:
-                """Stop the kiosk through its owner, after replying to WebKit.
-
-                Window-manager close requests are not reliable while GNOME is
-                showing the overview.  The service manager owns the GTK kiosk
-                process, so it can terminate it deterministically and clean up
-                its PID state at the same time.
-                """
+                """Stop the native QML kiosk through its process owner."""
                 connection: HTTPConnection | None = None
                 try:
                     connection = HTTPConnection(
@@ -844,18 +1208,8 @@ class Handler(SimpleHTTPRequestHandler):
                         },
                     )
                     connection.getresponse().read()
-                except (OSError, subprocess.TimeoutExpired):
-                    # Keep a best-effort fallback for an older or unavailable
-                    # service manager.  It is intentionally not the primary
-                    # exit mechanism.
-                    try:
-                        subprocess.run(
-                            ["/usr/bin/wmctrl", "-c", "KruitbosRos · Robot Overview"],
-                            timeout=2,
-                            check=False,
-                        )
-                    except (OSError, subprocess.TimeoutExpired):
-                        pass
+                except OSError:
+                    pass
                 finally:
                     if connection is not None:
                         connection.close()
