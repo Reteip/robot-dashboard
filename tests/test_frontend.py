@@ -36,6 +36,8 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn('sequence: "F3"', main)
         self.assertIn('request("/api/history"', main)
         self.assertIn('request("/api/eyes/open"', main)
+        self.assertIn("Component.onCompleted: {\n        // Start in the same GPU-rendered Eyes mode", main)
+        self.assertIn("// control. The API call is idempotent when the overlay is already up.\n        openShaderEyes()", main)
         self.assertIn("/api/services", main)
         self.assertIn("/api/exit", main)
         self.assertNotIn("ShaderEffect", main)
@@ -105,6 +107,27 @@ class NativeFrontendContractTests(unittest.TestCase):
             path = ROOT / "assets" / asset
             self.assertTrue(path.is_file(), asset)
             self.assertEqual(b"\x89PNG\r\n\x1a\n", path.read_bytes()[:8], asset)
+
+    def test_hiccups_can_be_started_by_holding_the_nose(self):
+        eyes = self.source("ShaderEyes.qml")
+        self.assertIn("onPressAndHold: { held = true; if (!eyes.markInteraction()) eyes.startHiccups() }", eyes)
+        self.assertIn('eyes.post("/api/face/hiccup-jolt")', eyes)
+        self.assertIn("Timer { id: hiccupAutoStop; interval: 20000", eyes)
+        self.assertIn("eyes.shaderTime - eyes.lastInteractionAt <= 80", eyes)
+        self.assertIn('if (voiceState === "listening")', eyes)
+
+    def test_snoring_is_bounded_and_requires_stationary_inactivity(self):
+        eyes = self.source("ShaderEyes.qml")
+        self.assertIn("shaderTime - lastInteractionAt < 120", eyes)
+        self.assertIn("property real lastInteractionAt: 0", eyes)
+        self.assertIn("Math.abs(linearSpeed) > .015", eyes)
+        self.assertIn("navigationActive", eyes)
+        self.assertIn("snoredSinceInteraction", eyes)
+        self.assertIn("Timer { id: snoreEnd; interval: 30000; onTriggered: eyes.finishSnoring() }", eyes)
+        self.assertIn('eyes.post("/api/face/snore")', eyes)
+        self.assertIn("powerPressed = true", eyes)
+        self.assertIn('post("/api/face/wake")', eyes)
+        self.assertIn('post("/api/face/wake-motion")', eyes)
 
 
 if __name__ == "__main__":

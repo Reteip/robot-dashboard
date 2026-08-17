@@ -1,3 +1,4 @@
 module KruitbosRos
 Main 1.0 Main.qml
 MapView 1.0 MapView.qml
+VoiceMouth 1.0 VoiceMouth.qml

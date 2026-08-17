@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import struct
 import tempfile
 import time
@@ -29,6 +30,54 @@ from tf2_ros import Buffer, TransformException, TransformListener
 
 CACHE = Path(os.environ.get("M3_TELEMETRY_CACHE", "/tmp/m3-dashboard-telemetry.json"))
 MAP_IMAGE = Path(os.environ.get("M3_MAP_IMAGE", "/tmp/m3-dashboard-map.png"))
+DASHBOARD_TTS_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_TTS_REQUEST_DIR", "/tmp/m3-dashboard-tts-requests"))
+DASHBOARD_MOTION_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_MOTION_REQUEST_DIR", "/tmp/m3-dashboard-motion-requests"))
+
+# Each phase is (linear_x m/s, angular_z rad/s, seconds). The red lunge travels
+# 0.08 * 0.625 = 0.05 m forward, pauses, and returns the same nominal distance.
+# Talking gestures are intentionally much smaller than either anger reaction.
+MOTION_PROFILES = {
+    "angry-wiggle": (
+        (0.0, 0.22, 0.26), (0.0, -0.22, 0.52), (0.0, 0.22, 0.52),
+        (0.0, -0.22, 0.52), (0.0, 0.22, 0.26),
+    ),
+    "red-lunge": ((0.08, 0.0, 0.625), (0.0, 0.0, 0.15), (-0.08, 0.0, 0.625)),
+    "talk-rock": ((0.0, 0.18, 0.24), (0.0, -0.18, 0.48), (0.0, 0.18, 0.24)),
+    "talk-recoil": ((-0.045, 0.0, 0.22), (0.0, 0.0, 0.10), (0.045, 0.0, 0.22), (0.0, 0.0, 0.20)),
+    "hiccup-jolt": ((0.06, 0.0, 0.08), (-0.06, 0.0, 0.08)),
+    "wake-stretch": (
+        (0.0, 0.18, 0.35), (0.0, -0.18, 0.70), (0.0, 0.18, 0.35),
+        (0.05, 0.0, 0.30), (-0.05, 0.0, 0.30),
+    ),
+}
+ANGRY_WIGGLE_PHASES = tuple((angular, duration) for _, angular, duration in MOTION_PROFILES["angry-wiggle"])
+MOTION_COOLDOWN_SECONDS = 1.0
+MOTION_REQUEST_MAX_AGE_SECONDS = 10.0
+TALK_MOTION_MAX_SECONDS = 10.0
+
+
+def angry_wiggle_velocity(elapsed: float) -> float | None:
+    """Return angular velocity for a wiggle instant, or None when complete."""
+    cursor = 0.0
+    for velocity, duration in ANGRY_WIGGLE_PHASES:
+        cursor += duration
+        if elapsed < cursor:
+            return velocity
+    return None
+
+
+def motion_velocity(action: str, elapsed: float) -> tuple[float, float] | None:
+    """Return (linear, angular) for a named gesture, or None when complete."""
+    cursor = 0.0
+    for linear, angular, duration in MOTION_PROFILES[action]:
+        cursor += duration
+        if elapsed < cursor:
+            return linear, angular
+    return None
+
+
+def motion_profile_duration(action: str) -> float:
+    return sum(duration for _, _, duration in MOTION_PROFILES[action])
 
 
 def occupancy_grid_png(values: list[int], width: int, height: int, max_dimension: int = 640) -> tuple[bytes, int, int]:
@@ -165,7 +214,7 @@ class TelemetryNode(Node):
             },
             "navigation_path": {"available": False, "sequence": 0, "points": []},
             "navigation_local_path": {"available": False, "sequence": 0, "points": []},
-            "speech": {"available": True, "text": "", "speaking": False, "started": 0},
+            "speech": {"available": True, "text": "", "speaking": False, "started": 0, "state": "idle", "state_updated": 0},
             "mood": {"available": False, "name": "default", "sequence": 0, "received": 0},
             "activity": {"state": "idle", "label": "READY", "sequence": 0, "until": 0},
             "events": {"sequence": 0, "values": []},
@@ -173,6 +222,14 @@ class TelemetryNode(Node):
         }
         self.battery_estimator = BatteryEstimator()
         self.previous_joints: list[float] = []
+        self.wiggle_started: float | None = None
+        self.wiggle_action = ""
+        self.wiggle_last_finished = -MOTION_COOLDOWN_SECONDS
+        self.wiggle_expected_linear = 0.0
+        self.wiggle_expected_angular = 0.0
+        self.followup_context = ""
+        self.followup_armed_at = 0.0
+        self.followup_seen_speaking = False
         self.tf_buffer = Buffer(cache_time=Duration(seconds=5))
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.create_subscription(JointState, "/arm_status/arm_joint", self.on_joints, 10)
@@ -197,8 +254,15 @@ class TelemetryNode(Node):
         self.create_subscription(Twist, "/cmd_vel", self.on_command, 10)
         self.create_subscription(Float32, "/battery", self.on_battery, 10)
         self.create_subscription(String, "/tts", self.on_speech, 10)
+        self.create_subscription(String, "/voice_speech", self.on_speech, 10)
+        self.create_subscription(String, "/voice_state", self.on_voice_state, 10)
         self.create_subscription(String, "/robot_mood", self.on_mood, 10)
         self.create_subscription(Log, "/rosout", self.on_rosout, 50)
+        self.dashboard_tts_pub = self.create_publisher(String, "/tts", 10)
+        self.dashboard_followup_pub = self.create_publisher(String, "/dashboard_followup", 10)
+        self.dashboard_motion_pub = self.create_publisher(Twist, "/cmd_vel", 10)
+        self.create_timer(0.1, self.forward_dashboard_tts)
+        self.create_timer(0.05, self.update_angry_wiggle)
         self.create_timer(0.25, self.update_transform)
         # A short cache interval lets the display react promptly without coupling
         # its animation frame rate to ROS callback timing.
@@ -207,6 +271,117 @@ class TelemetryNode(Node):
 
     def touch(self) -> None:
         self.data["updated"] = time.time()
+
+    def forward_dashboard_tts(self) -> None:
+        """Forward local dashboard speech requests from this persistent ROS node."""
+        if not DASHBOARD_TTS_REQUEST_DIR.is_dir():
+            return
+        for request_path in sorted(DASHBOARD_TTS_REQUEST_DIR.glob("*.json"))[:4]:
+            try:
+                request = json.loads(request_path.read_text(encoding="utf-8"))
+                text = str(request.get("text", "")).strip()
+                if text:
+                    controls = ",".join(filter(None, (
+                        str(request.get("style", "")).strip(),
+                        str(request.get("effect", "")).strip(),
+                        "replace" if bool(request.get("replace_pending")) else "",
+                    )))
+                    payload = f"[[{controls}]]{text}" if controls else text
+                    self.dashboard_tts_pub.publish(String(data=payload))
+                    if bool(request.get("listen_after")):
+                        self.followup_context = text
+                        self.followup_armed_at = time.monotonic()
+                        self.followup_seen_speaking = False
+                request_path.unlink(missing_ok=True)
+            except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+                self.get_logger().warning(f"Could not forward dashboard TTS request: {error}")
+
+    def publish_wiggle_velocity(self, angular_z: float, linear_x: float = 0.0) -> None:
+        command = Twist()
+        command.linear.x = linear_x
+        command.angular.z = angular_z
+        self.wiggle_expected_linear = linear_x
+        self.wiggle_expected_angular = angular_z
+        self.dashboard_motion_pub.publish(command)
+
+    def stop_angry_wiggle(self) -> None:
+        if self.wiggle_started is None:
+            return
+        self.publish_wiggle_velocity(0.0)
+        self.wiggle_started = None
+        self.wiggle_action = ""
+        self.wiggle_last_finished = time.monotonic()
+
+    def robot_is_stationary_for_wiggle(self) -> bool:
+        motion = self.data.get("motion", {})
+        command = self.data.get("command", {})
+        navigation = self.data.get("navigation", {})
+        if isinstance(navigation, dict) and navigation.get("state") in {"navigating", "running", "active"}:
+            return False
+        if isinstance(motion, dict) and (
+            abs(float(motion.get("linear_mps", 0))) > 0.015
+            or abs(float(motion.get("angular_dps", 0))) > 1.5
+        ):
+            return False
+        if isinstance(command, dict) and command.get("active") and time.time() - float(command.get("received", 0)) < 0.7:
+            return False
+        return True
+
+    def update_angry_wiggle(self) -> None:
+        """Consume one local request and run a guarded, cancellable pulse."""
+        now = time.monotonic()
+        if self.wiggle_started is not None:
+            elapsed = now - self.wiggle_started
+            if self.wiggle_action.startswith("talk-"):
+                speech = self.data.get("speech", {})
+                speaking = isinstance(speech, dict) and speech.get("state") == "speaking"
+                velocity = motion_velocity(
+                    self.wiggle_action,
+                    elapsed % motion_profile_duration(self.wiggle_action),
+                ) if speaking and elapsed < TALK_MOTION_MAX_SECONDS else None
+            else:
+                velocity = motion_velocity(self.wiggle_action, elapsed)
+            if velocity is None:
+                self.stop_angry_wiggle()
+            else:
+                self.publish_wiggle_velocity(velocity[1], velocity[0])
+            return
+        if now - self.wiggle_last_finished < MOTION_COOLDOWN_SECONDS:
+            return
+        if not DASHBOARD_MOTION_REQUEST_DIR.is_dir():
+            return
+        request_paths = sorted(DASHBOARD_MOTION_REQUEST_DIR.glob("*.json"))
+        if not request_paths:
+            return
+        candidates = []
+        priorities = {"red-lunge": 4, "angry-wiggle": 3, "wake-stretch": 3, "hiccup-jolt": 2, "talk-rock": 1, "talk-recoil": 1}
+        for request_path in request_paths:
+            try:
+                request = json.loads(request_path.read_text(encoding="utf-8"))
+                action = str(request.get("action", ""))
+                age = time.time() - float(request.get("created", time.time()))
+                max_age = min(float(request.get("max_age", MOTION_REQUEST_MAX_AGE_SECONDS)), MOTION_REQUEST_MAX_AGE_SECONDS)
+                if action not in MOTION_PROFILES or age > max_age:
+                    request_path.unlink(missing_ok=True)
+                    continue
+                candidates.append((priorities[action], request_path, request))
+            except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+                request_path.unlink(missing_ok=True)
+                self.get_logger().warning(f"Could not read dashboard motion request: {error}")
+        if not candidates:
+            return
+        _, request_path, request = max(candidates, key=lambda candidate: (candidate[0], -request_paths.index(candidate[1])))
+        speech = self.data.get("speech", {})
+        if request.get("wait_for_speaking") and not (isinstance(speech, dict) and speech.get("state") == "speaking"):
+            return
+        request_path.unlink(missing_ok=True)
+        if not self.robot_is_stationary_for_wiggle():
+            return
+        action = str(request["action"])
+        self.wiggle_started = now
+        self.wiggle_action = action
+        linear, angular, _ = MOTION_PROFILES[action][0]
+        self.publish_wiggle_velocity(angular, linear)
 
     def add_event(self, source: str, text: str, level: str = "info", now: float | None = None) -> None:
         text = " ".join(str(text).split())[:280]
@@ -446,6 +621,12 @@ class TelemetryNode(Node):
         linear_x = float(message.linear.x)
         linear_y = float(message.linear.y)
         angular_z = float(message.angular.z)
+        if getattr(self, "wiggle_started", None) is not None and (
+            abs(linear_x - getattr(self, "wiggle_expected_linear", 0.0)) > 0.01 or abs(linear_y) > 0.001
+            or abs(angular_z - self.wiggle_expected_angular) > 0.02
+        ):
+            # Another controller has taken over /cmd_vel; yield immediately.
+            self.stop_angry_wiggle()
         self.data["command"] = {
             "available": True,
             "sequence": sequence,
@@ -458,23 +639,60 @@ class TelemetryNode(Node):
         self.touch()
 
     def on_speech(self, message: String) -> None:
-        text = message.data.strip()
+        text = re.sub(r"^\[\[[^\]]+\]\]", "", message.data.strip()).strip()
         now = time.time()
         # The TTS topic carries text rather than audio timing. This estimate
         # keeps the expression active for a natural reading duration.
         duration = min(max(len(text) * 0.095 + 1.5, 2.0), 60.0)
+        previous = self.data.get("speech", {})
+        state = str(previous.get("state", "idle")) if isinstance(previous, dict) else "idle"
+        state_updated = float(previous.get("state_updated", 0)) if isinstance(previous, dict) else 0
         self.data["speech"] = {
             "available": True,
             "text": text,
-            "speaking": bool(text),
+            "speaking": state == "speaking" if state_updated else bool(text),
             "started": now,
             "speaking_until": now + duration,
+            "state": state,
+            "state_updated": state_updated,
         }
         self.add_event("TTS", text, "speech", now)
         cue = classify_activity(text, "speech")
         if cue:
             TelemetryNode.set_activity(self, *cue, now=now)
         self.touch()
+
+    def on_voice_state(self, message: String) -> None:
+        state = message.data.strip().lower()
+        if state not in {"idle", "listening", "processing", "speaking"}:
+            return
+        now = time.time()
+        speech = self.data.get("speech", {})
+        if not isinstance(speech, dict):
+            speech = {}
+        self.data["speech"] = {
+            **speech,
+            "available": True,
+            "state": state,
+            "state_updated": now,
+            "speaking": state == "speaking",
+        }
+        if self.followup_armed_at:
+            if time.monotonic() - self.followup_armed_at > 45.0:
+                self.followup_context = ""
+                self.followup_armed_at = 0.0
+                self.followup_seen_speaking = False
+            elif state == "speaking":
+                self.followup_seen_speaking = True
+            elif state == "idle" and self.followup_seen_speaking:
+                self.dashboard_followup_pub.publish(String(data=self.followup_context))
+                self.followup_context = ""
+                self.followup_armed_at = 0.0
+                self.followup_seen_speaking = False
+        self.touch()
+        # Voice cues drive visible animation, so persist them immediately.
+        # Ordinary telemetry remains on the slower periodic cache timer.
+        self.write_cache()
 
     def on_rosout(self, message: Log) -> None:
         severity = int(message.level)
@@ -577,7 +795,10 @@ class TelemetryNode(Node):
     def write_cache(self) -> None:
         speech = self.data.get("speech", {})
         if isinstance(speech, dict):
-            speech["speaking"] = time.time() < float(speech.get("speaking_until", 0))
+            if float(speech.get("state_updated", 0)):
+                speech["speaking"] = speech.get("state") == "speaking"
+            else:
+                speech["speaking"] = time.time() < float(speech.get("speaking_until", 0))
         self.refresh_activity()
         self.refresh_navigation()
         self.data["collector_alive"] = time.time()

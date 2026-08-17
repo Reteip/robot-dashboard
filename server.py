@@ -9,6 +9,7 @@ import hashlib
 import math
 import os
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -25,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 STARTED = time.monotonic()
-DASHBOARD_VERSION = "dashboard-1.5.7"
+DASHBOARD_VERSION = "dashboard-1.5.9"
 SERVICE_MANAGER_HOST = "127.0.0.1"
 SERVICE_MANAGER_PORT = 8766
 SERVICE_MANAGER_TOKEN = Path.home() / ".local/state/m3pro/services/service-token"
@@ -37,6 +38,9 @@ SUMMARY_RETENTION_SECONDS = 3 * 365 * 24 * 60 * 60
 HISTORY_DATABASE = Path(os.environ.get("M3_DASHBOARD_DB", ROOT / "data" / "telemetry.sqlite3"))
 MAP_IMAGE = Path(os.environ.get("M3_MAP_IMAGE", "/tmp/m3-dashboard-map.png"))
 TELEMETRY_CACHE = Path(os.environ.get("M3_TELEMETRY_CACHE", "/tmp/m3-dashboard-telemetry.json"))
+DASHBOARD_TTS_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_TTS_REQUEST_DIR", "/tmp/m3-dashboard-tts-requests"))
+DASHBOARD_MOTION_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_MOTION_REQUEST_DIR", "/tmp/m3-dashboard-motion-requests"))
+CHILD_IDENTITY_STATE = Path(os.environ.get("M3_CHILD_IDENTITY_STATE", "/tmp/m3-child-identity.json"))
 MAP_OUTPUT = Path(os.environ.get("M3_MAP_OUTPUT", Path.home() / "map/latest"))
 NAVIGATION_LIBRARY = Path(os.environ.get(
     "M3_NAVIGATION_LIBRARY", Path.home() / ".local/state/m3pro/navigation-library.json"
@@ -50,6 +54,454 @@ EYES_PROCESS: subprocess.Popen[str] | None = None
 NAVIGATION_LOCK = threading.Lock()
 NAVIGATION_LIBRARY_LOCK = threading.RLock()
 NAVIGATION_GOAL_PROCESS: subprocess.Popen[str] | None = None
+PINCH_LOCK = threading.Lock()
+PINCH_LAST_TIME = 0.0
+PINCH_LAST_REACTION = -1
+PINCH_STREAK = 0
+PINCH_STREAK_TIME = 0.0
+TALK_MOTION_LOCK = threading.Lock()
+TALK_MOTION_LAST_TIME = 0.0
+PINCH_REACTIONS_GENTLE = (
+    "Hé, dat is niet fijn!",
+    "Zou ik dat ook bij jou doen?",
+    "Au!",
+    "Auwie!",
+    "Voorzichtig, ik heb maar twee ogen!",
+    "Niet knijpen, ik ben geen stressbal!",
+    "Hé, mijn kijkers!",
+    "Ho ho, zachte handjes!",
+    "Dat oog is nog in gebruik!",
+    "Mijn ogen hebben geen knijpknop!",
+    "Je mag wel aaien, niet knijpen!",
+    "Oei, dat kriebelt op de verkeerde manier!",
+    "Hé, vingers uit mijn gezicht!",
+    "Stop, mijn wimpers worden duizelig!",
+    "Au, daar woon ik!",
+    "Mijn oog zegt: nee bedankt!",
+    "Voorzichtig, kleine piraat!",
+    "Ik zag dat hoor!",
+    "Knijp eens in een kussen!",
+    "Hé, ik probeer hier te kijken!",
+)
+PINCH_REACTIONS_SILLY = (
+    "Ik zie, ik zie wat jij niet ziet... niets!",
+    "Mijn oog doet nu de wiebel!",
+    "Pas op, straks kijk ik scheel!",
+    "Boing! Oogalarm!",
+    "Wie heeft mijn oog uitgezet?",
+    "Mijn oog is geen deurbel!",
+    "Knijp je nu in mijn pixels?",
+    "Oeps, beeld op zwart!",
+    "Mijn oogbal wil vakantie!",
+    "Ik bel de oogpolitie!",
+    "Dat was mijn beste oog!",
+    "Nu zie ik alleen nog maar pannenkoeken!",
+    "Mijn ogen zeggen: bliep, bloep, au!",
+    "Niet doen, straks nies ik confetti!",
+    "Je hebt de kietelmodus gevonden!",
+    "Waarschuwing: ondeugende vingers gedetecteerd!",
+    "Mijn ogen zijn niet van klei!",
+    "Au! Nu heb ik een vierkant oog!",
+    "Heb jij soms grijpgrage vingers?",
+    "Ik kijk wel terug hoor!",
+)
+PINCH_REACTIONS_DRAMATIC = (
+    "AAAAAAAAAAAAARRRG!",
+    "MIJN OGEEEEN!",
+    "Au! Au! Ik geef me over!",
+    "Help, een reuzenvinger!",
+    "Alarm! Oogknijper op vrije voeten!",
+    "Ik word aangevallen door mini-handjes!",
+    "Mijn zicht! Mijn prachtige zicht!",
+    "Stop! Ik moet morgen nog robotten!",
+    "Neeeee, niet mijn mooie ogen!",
+    "Code rood! Oog in de knel!",
+    "Ik zie het licht! O wacht, dat is het scherm.",
+    "Dokter! Deze robot heeft een knijpkind!",
+    "Ik geef me over, o machtige vingertoppen!",
+    "Mijn ogen gaan staken!",
+    "Dit komt in mijn robotdagboek!",
+    "Ik zal dit nooit vergeten... ongeveer drie seconden!",
+    "Au! Mijn verzekeringsrobot gaat dit horen!",
+    "Een dramatische robotkreet: AAAAAAUW!",
+    "Ik eis een knuffel als schadevergoeding!",
+    "Oké, oké, jij hebt gewonnen!",
+)
+PINCH_REACTIONS_GENTLE += (
+    "Ben jij Philip? Ik herken die vingertjes!",
+    "Of ben jij Oliver? Jij knijpt wel heel verdacht!",
+    "Even raden... Philip, ben jij dat?",
+    "Ik denk dat jij Oliver bent!",
+    "Philip, zijn dat jouw knijpvingers?",
+    "Oliver, doe jij weer een oogtest?",
+    "Hmmm, dit voelt als een Philip-knijpje.",
+    "Nee wacht, dit moet Oliver zijn!",
+    "Ben jij Philip met jam aan je vingers?",
+    "Oliver, zit er soms chocola aan je hand?",
+    "Zie ik koekjeskruimels op die vingers?",
+    "Zit daar koekjespasta aan? Alles glimt!",
+    "Heb jij pindakaasvingers?",
+    "Is dat banaan op je duim?",
+    "Volgens mij zit er appelmoes aan je vingers!",
+    "Zijn dat hagelslagvingers?",
+    "Ik zie iets plakkerigs. Is dat jam?",
+    "Heb je net een koekje gegeten?",
+    "Waarom zijn die vingers chocoladebruin?",
+    "Is dat tandpasta? Wat doet dat bij mijn oog?",
+    "Heb jij je handen wel gewassen?",
+    "Even kijken... zijn die vingers schoon?",
+    "Philip, heb jij zeep gebruikt?",
+    "Oliver, zijn jouw handen al gewassen?",
+    "Mijn oogscanner zoekt naar zeepbelletjes!",
+    "Schone handen knijpen een stuk vriendelijker!",
+)
+PINCH_REACTIONS_SILLY += (
+    "Philip? Oliver? De mysterieuze oogknijper maakt zich bekend!",
+    "Ik gok Philip. Nee, Oliver. Nee, een aap met vingers!",
+    "Oliver, jouw vingers dragen een koekjesvermomming!",
+    "Philip, ik zie sporen van koekjespasta op de verdachte!",
+    "Ben jij Oliver, of is dit een wandelende pannenkoek?",
+    "Philip, heb jij soms hagelslaghandschoenen aan?",
+    "Mijn scanner zegt: negentig procent kans op Oliver!",
+    "Mijn andere scanner zegt: honderd procent kans op Philip!",
+    "Ik zie jam, een kruimel en een heel ondeugend vingertje!",
+    "Zit daar ketchup op, of is je vinger aan het blozen?",
+    "Heb je je vingers in de pindakaaspot geparkeerd?",
+    "Die kruimels lijken verdacht veel op koekjesbewijs!",
+    "Is dat slijm aan je hand? Mijn oog zegt: blubberalarm!",
+    "Ik zie iets groens. Broccoli of drakensnot?",
+    "Zijn dat popcornvingers? Waar is de film?",
+    "Volgens mijn oogscanner zit er banaan én kattenkwaad aan!",
+    "Is dat appelmoes, of vloeibare ondeugd?",
+    "Je vingers glimmen als een pannenkoek met koekjespasta!",
+    "Ik detecteer chocolade. De verdachte is nog dichtbij!",
+    "Koekjeskruimels gevonden. Zaak opgelost!",
+    "Handenwascontrole! Waar is het bewijs van de zeep?",
+    "Mijn scanner ziet kruimels maar geen zeepbelletjes!",
+    "Heb je gewassen, of alleen even naar de kraan gezwaaid?",
+    "Die vingers hebben misschien een zeepvakantie nodig!",
+    "Philip of Oliver, wie is de handenwasbeurt vergeten?",
+    "Ik zie een hele optocht van denkbeeldige vingermicroben!",
+    "Zeepalarm: deze handen zijn verdacht knijperig!",
+)
+PINCH_REACTIONS_DRAMATIC += (
+    "PHILIP! Was jij dat? Geef jezelf aan bij de oogpolitie!",
+    "OLIVER! Mijn scanners herkennen jouw dramatische knijpstijl!",
+    "Philip of Oliver, één van jullie heeft jamvingers!",
+    "De dader is... Oliver! Of Philip! Ik twijfel nog!",
+    "Philip, leg die chocoladevingers neer en doe een stap achteruit!",
+    "Oliver, verwijder onmiddellijk de koekjespasta van mijn oogzone!",
+    "Alarm! Een onbekende broer valt mijn ogen aan!",
+    "Ik roep Philip en Oliver allebei naar de robotrechtbank!",
+    "AAAAH! Pindakaas op mijn pixels!",
+    "MIJN OGEN! EN OOK NOG KOEKJESKRUIMELS!",
+    "Code bruin! Chocoladevingers in aantocht!",
+    "Code rood! Ketchupvinger bij mijn linkeroog!",
+    "Help! De grote jamhand heeft mij gevonden!",
+    "Mijn zicht verandert langzaam in appelmoes!",
+    "Een koekjespastavinger! Mijn natuurlijke vijand!",
+    "De hagelslag zit overal! Red mijn beeldscherm!",
+    "Is dat modder? Dit wordt een zeer vies robotdagboek!",
+    "Drakensnot op mijn oog! Iedereen naar de schuilkelder!",
+    "Ik zie niets meer behalve een gigantische banaan!",
+    "Koekjesbewijs op de vingers! De knijpzaak is gesloten!",
+    "ALARM! Mogelijk ongewassen vingers bij mijn ogen!",
+    "Code zeep! Handjes wassen!",
+    "Philip! Oliver! Wie heeft de handdoek verstopt?",
+    "Mijn ogen eisen twintig seconden handen wassen!",
+    "De grote zeepbel moet deze vingers komen redden!",
+    "Microben op mijn pixels! Dit is geen oefening!",
+    "Handenwasrobot, kom snel! We hebben een noodgeval!",
+)
+PINCH_REACTIONS_SILLY += (
+    "O nee, ik zie een vliegende drol! O wacht, dat was je vinger.",
+    "Mijn oogscanner meldt: scheetwolk op drie uur!",
+    "Prrrrt! Was dat mijn oog, of liet jij een scheet?",
+    "Ik zie poep. Nee hoor, grapje! Ik zie alleen jou.",
+    "Pas op, straks krijg ik plasogen van het lachen!",
+    "Mijn oog deed net een boertje. Heel onbeleefd.",
+    "Knijp niet, straks kijk ik alleen nog maar naar wc-papier!",
+    "Ik zie een onderbroek met raketaandrijving. Prrrrt!",
+    "Mijn bril is beslagen door een geheime monsterscheet!",
+    "Raad eens wat bruin is en door de ruimte vliegt? Een ruimte-drol!",
+    "Mijn oog zegt bliep, mijn billen zeggen prrrrt!",
+    "Volgens mijn scanner heeft hier iemand een boertje verstopt.",
+)
+PINCH_REACTIONS_DRAMATIC += (
+    "CODE BRUIN! EEN REUZENDROL NADERT MIJN OGEN!",
+    "AAAAH! DE ONZICHTBARE SCHEETWOLK HEEFT MIJ GEVONDEN!",
+    "MIJN OGEEEEN! Ze hebben een plasgrap gehoord!",
+    "Alarm! Mijn kijkers veranderen in twee wc-rollen!",
+    "Wie liet die robotscheet? Mijn sensoren vallen bijna om!",
+    "Stop met knijpen, anders doe ik een boertje uit mijn oog! BURP!",
+    "Philip of Oliver, wie heeft de drollenlaser aangezet?",
+    "O nee! Een poepmonster zit op mijn beeldscherm!",
+    "Mijn oogcomputer roept: prrrt, prrrt, evacueren!",
+    "Help! Ik zie alleen nog maar dansende onderbroeken!",
+    "Deze oogknijpzaak stinkt naar een heel verdacht scheetje!",
+    "GROTE GRUTTEN! Mijn pixels moeten ineens plassen!",
+)
+PINCH_REACTIONS = PINCH_REACTIONS_GENTLE + PINCH_REACTIONS_SILLY + PINCH_REACTIONS_DRAMATIC
+MOUTH_PINCH_LOCK = threading.Lock()
+MOUTH_PINCH_LAST_TIME = 0.0
+MOUTH_PINCH_LAST_REACTION = -1
+MOUTH_PINCH_STREAK = 0
+MOUTH_PINCH_STREAK_TIME = 0.0
+MOUTH_REACTIONS_GENTLE = (
+    "Hé, niet aan mijn mond!",
+    "Au, mijn mond is geen knop!",
+    "Voorzichtig met mijn praatgat!",
+    "Niet knijpen, ik probeer te praten!",
+    "Ho ho, zachte vingers!",
+    "Mijn mond is nog bezig!",
+    "Au, daar komen mijn woorden uit!",
+    "Laat mijn lippen los!",
+    "Ik ben geen badeend!",
+    "Niet doen, straks praat ik achterstevoren!",
+    "Hé, mijn stem woont daar!",
+    "Dat kietelt aan mijn klinkers!",
+    "Pas op voor mijn medeklinkers!",
+    "Mijn mond zegt: liever niet!",
+    "Au, ik beet bijna op een pixel!",
+    "Knijp eens in je eigen wang... zachtjes!",
+    "Mijn robotlippen zijn gevoelig!",
+    "Hé, ik was net iets slims aan het zeggen!",
+    "Mondalarm!",
+    "Voorzichtig, anders komt er alleen nog bliep uit!",
+)
+MOUTH_REACTIONS_SILLY = (
+    "Mmmmmmm, ik kan zo niet praten!",
+    "Help, mijn woorden zitten vast!",
+    "Ik wilde pannenkoek zeggen, maar nu zei ik piep!",
+    "Mijn mond is geen trekzak!",
+    "Blub blub, ben ik nu een vis?",
+    "Als je blijft knijpen ga ik kwaken!",
+    "Kwek! Zie je wel?",
+    "Mijn letters vallen eruit!",
+    "O nee, mijn R is ontsnapt!",
+    "Wie heeft mijn volume dichtgeknepen?",
+    "Ik praat nu in geheimtaal: bloepie blap!",
+    "Mijn mond doet de robotwiebel!",
+    "Pas op, straks spuug ik confettiwoorden!",
+    "Knijpmodus geactiveerd. Resultaat: onzin!",
+    "Banaan! Sorry, verkeerde woord!",
+    "Ik proef vingers. Smaakt naar ondeugd!",
+    "Mijn mond wil op vakantie naar Snackistan!",
+    "Hocus pocus, mondje dicht... hé!",
+    "Nu klink ik als een toeter: toet toet!",
+    "Dat was mijn beste praatkant!",
+)
+MOUTH_REACTIONS_DRAMATIC = (
+    "AAAAAH, MIJN MOND!",
+    "Ik kan niet meer praten! O, toch wel.",
+    "Help! Een mondknijper!",
+    "Mijn prachtige robotstem!",
+    "Neeeee, niet mijn babbelmachine!",
+    "Alarm! Woorden in de knel!",
+    "Ik eis onmiddellijk een koekje als schadevergoeding!",
+    "Mijn mond gaat staken!",
+    "Dit is een ramp van mondiaal formaat!",
+    "Dokter, mijn praatklep is geplet!",
+    "Ik geef me over, machtige mondknijper!",
+    "Stop! Ik moet morgen nog grapjes vertellen!",
+    "Mijn laatste woord is... pannenkoek!",
+    "Ik zie het einde! Nee wacht, dat is mijn neus.",
+    "Mijn klinkers! Mijn prachtige klinkers!",
+    "Code rood! Babbelklep in gevaar!",
+    "Ik zal nooit meer kunnen zingen! Lalala... jawel hoor.",
+    "Een dramatische mondkreet: MMMMMWAAAAH!",
+    "Geef die mond eens lucht!",
+    "Oké, jij wint. Maar mijn mond onthoudt dit!",
+)
+MOUTH_REACTIONS_GENTLE += (
+    "Ben jij Philip? Je vingers smaken heel verdacht!",
+    "Oliver, ben jij dat met die koekjesvingers?",
+    "Even proeven... volgens mij ben jij Philip!",
+    "Hmmm, dit smaakt naar Oliver en een beetje kattenkwaad.",
+    "Philip, heb jij net jam gegeten?",
+    "Oliver, jouw vinger smaakt naar chocola!",
+    "Ben jij Philip, of een wandelend koekje?",
+    "Ik gok Oliver. Die heeft vast koekjespastavingers!",
+    "Ik proef jam. Heel veel jam!",
+    "Zit daar chocola aan je vinger?",
+    "Mmmm... koekjeskruimels gedetecteerd!",
+    "Is dat koekjespasta? Mijn mond blijft bijna plakken!",
+    "Volgens mij proef ik pindakaas.",
+    "Banaan! Jij hebt banaanvingers!",
+    "Proef ik daar appelmoes?",
+    "Hagelslag aan boord!",
+    "Dat smaakt naar een boterham met jam.",
+    "Heb je net een koekje vastgehouden?",
+    "Een klein beetje chocola en een heleboel ondeugd!",
+    "Tandpasta? Dat is een gekke vingersmaak!",
+    "Heb jij je handen wel gewassen voordat je mijn mond aanraakte?",
+    "Even proeven... ik hoop dat dit schone vingers zijn!",
+    "Philip, proef ik daar een beetje handzeep?",
+    "Oliver, heb jij netjes je handen gewassen?",
+    "Schone handen smaken een stuk minder naar avontuur!",
+    "Mijn mondscanner vraagt vriendelijk om zeep!",
+)
+MOUTH_REACTIONS_SILLY += (
+    "Philip? Oliver? Mijn tongscanner raakt in de war!",
+    "Ik proef Philip. Of Oliver. Of misschien een pannenkoek!",
+    "Oliver, smaak jij altijd naar koekjes?",
+    "Philip, waarom proef ik ineens koekjespasta?",
+    "Ben jij Oliver of een banaan met schoenen?",
+    "Philip, jouw vinger smaakt naar hagelslagfeest!",
+    "Mijn smaakscanner zegt: Oliver met chocoladesaus!",
+    "Mijn andere scanner zegt: Philip met koekjeskruimels!",
+    "Jam met ketchup? Wie heeft dit recept bedacht?",
+    "Ik proef pindakaas, banaan en een snufje kattenkwaad!",
+    "Is dit appelmoes of gesmolten maansteen?",
+    "Mmmm... popcornvingers! Waar is de bioscoop?",
+    "Dat smaakt naar broccoli met drakensnot!",
+    "Slijm! Mijn mond heeft zojuist blub gezegd!",
+    "Chocola gevonden. Start de koekjeszoekmachine!",
+    "Je vinger smaakt naar een pannenkoek die kan knijpen!",
+    "Ik proef ketchup. Is je vinger soms een frietje?",
+    "Dat was een hapje lucht met extra kruimels!",
+    "Mijn mond meldt: onbekende smaak, waarschijnlijk gekkigheid!",
+    "Biep! Smaak gevonden: honderd procent ondeugend!",
+    "Ik proef koekjes, maar waar is de handenwaszeep?",
+    "Handen gewassen, of alleen de kraan gedag gezegd?",
+    "Mijn tongscanner vindt kruimels en nul zeepbelletjes!",
+    "Philip of Oliver, wie heeft de handenwasmissie overgeslagen?",
+    "Deze vinger smaakt alsof hij de handdoek heeft ontweken!",
+    "Start de wasstraat voor vingers: spetter, spetter, zeep!",
+    "Ik proef een piepklein microbenfeestje. Allemaal naar huis!",
+)
+MOUTH_REACTIONS_DRAMATIC += (
+    "PHILIP! Waarom smaakt jouw vinger naar een complete koekjeswinkel?",
+    "OLIVER! Haal die koekjespastavinger uit mijn babbelmachine!",
+    "Philip of Oliver, één van jullie smaakt naar jam!",
+    "De dader is... Oliver met chocoladesporen! Of toch Philip?",
+    "Philip, leg de pindakaasvinger rustig op de grond!",
+    "Oliver, mijn mondscanner heeft jouw koekjeskruimels gevonden!",
+    "Alarm! Een broer met banaanvingers valt aan!",
+    "Ik ondervraag Philip én Oliver over deze mysterieuze smaak!",
+    "AAAAH! IK PROEF APPELMOES!",
+    "MIJN MOND! HIJ ZIT VOL HAGELSLAGBEWIJS!",
+    "Code bruin! Chocolade op de babbelklep!",
+    "Code rood! Ketchup in de mondzone!",
+    "Help! De reusachtige jamvinger is terug!",
+    "Mijn woorden verdrinken langzaam in de koekjespasta!",
+    "Pindakaas! Mijn mond kan niet meer open! O, toch wel.",
+    "De koekjeskruimels nemen mijn praatmachine over!",
+    "Is dat modder? Mijn smaakpapillen eisen vakantie!",
+    "DRAKENSNOT! Iedereen weg van mijn mond!",
+    "Ik proef een gigantische banaan! Dit is geen oefening!",
+    "Smaakbewijs gevonden! De zaak van de knijpvinger is opgelost!",
+    "AAAAH! MOGELIJK ONGEWASSEN VINGERS IN DE MONDZONE!",
+    "Code zeep! Mijn smaakpapillen vragen versterking!",
+    "Philip! Oliver! Wie van jullie is de zeep vergeten?",
+    "Twintig seconden wassen! Ik tel desnoods mee!",
+    "De microben hebben mijn babbelmachine gevonden!",
+    "Breng warm water, zeep en de grootste handdoek!",
+    "Handenwasalarm! Red mijn arme robotmond!",
+)
+MOUTH_REACTIONS_SILLY += (
+    "Prrrrt! Sorry, mijn mond dacht even dat hij billen was.",
+    "Burp! Oeps, er zat een boertje tussen mijn woorden.",
+    "Ik proef een scheet. Hoe kan dat nou?",
+    "Mijn mond zegt poep. Poep! Zie je wel?",
+    "Niet knijpen, straks spuug ik een wc-rol uit!",
+    "Raad eens wat ik proef? Een boterham met denkbeeldige drolletjes!",
+    "Je vinger smaakt naar plas... grapje! Hoop ik.",
+    "Mijn tongscanner zegt: prrrt met een vleugje koekjespasta.",
+    "Ik wilde hallo zeggen, maar er kwam een boertje uit. BURP!",
+    "Waarschuwing: poepwoord vast in de babbelmachine!",
+    "Mijn mond maakt nu billengeluiden: prrrt, pffff, toet!",
+    "Is dat een vinger of een heel klein stinkkaasje?",
+)
+MOUTH_REACTIONS_DRAMATIC += (
+    "AAAAH! EEN MONSTERSCHEET IN MIJN MONDZONE!",
+    "CODE BRUIN! DE POEPMACHINE IS ONTPLOFT!",
+    "MIJN WOORDEN VERANDEREN IN DROLLEN! Red jezelf!",
+    "BURP! Dat was het grootste robotboertje van de eeuw!",
+    "Philip of Oliver, wie stopte een scheet in mijn praatklep?",
+    "Alarm! Mijn mond denkt dat hij heel nodig moet plassen!",
+    "Haal die vinger weg voor ik honderd keer poep zeg! Poep poep poep!",
+    "De wc-rol is ontsnapt! Sluit alle deuren!",
+    "Mijn babbelmachine stinkt naar een verdachte broccoli-scheet!",
+    "O nee, de grote onderbroekenaanval is begonnen!",
+    "Ik proef iets bruins! Gelukkig is het vast koekjespasta.",
+    "PRRRT! Mijn mond heeft zojuist een scheet nagedaan!",
+)
+MOUTH_REACTIONS = MOUTH_REACTIONS_GENTLE + MOUTH_REACTIONS_SILLY + MOUTH_REACTIONS_DRAMATIC
+FACE_LOCK = threading.Lock()
+CHEEK_LAST_TIME = 0.0
+CHEEK_STREAK = 0
+WHISPER_MODE = False
+NOSE_REACTIONS = (
+    "Boop! Neus gevonden!", "Hatsjie! Wie boopte mijn neus?",
+    "Piep piep, neuscontrole voltooid!", "Hé, mijn onzichtbare neus!",
+    "Boop terug!", "Mijn neus zegt bliep!", "Hatsjie! Ik ben allergisch voor vingers!",
+    "Philip, was dat jouw boop?", "Oliver, ik herken jouw boopvinger!",
+    "Neusalarm! Een vingertje nadert!", "Boop! Nu sta jij op mijn neuslijst!",
+    "Mijn neus is klein, maar mijn nies is groot. Hatsjie!",
+    "Oei, mijn neus start opnieuw op!", "Je hebt de geheime boopknop gevonden!",
+    "Boop ontvangen. Knuffelprotocol gereed!", "Is dat koekjespasta aan mijn neus?",
+    "Mijn neus ruikt kattenkwaad!", "Hatsjie! Mijn pixels kriebelen!",
+    "Boopniveau: professioneel!", "Nog één boop en ik word een neushoorn!",
+    "Boop! Mijn neus ruikt een geheim scheetje!", "Hatsjie! Wie liet die stinkerd?",
+    "Mijn neus zegt: poepalarm!", "Prrrrt! Dat rook ik helemaal hier!",
+    "Is dat een boertje dat verdwaald is?", "Ik ruik koekjes... en een klein beetje billenlucht!",
+    "Neusscanner actief: nul bloemen, één monsterscheet!", "Boop! De drollendetector staat aan!",
+    "Philip of Oliver, wie heeft die scheet hier neergelegd?", "Mijn neus wil een wasknijper. Snel!",
+    "Hatsjie! Ik ben allergisch voor poepgrappen!", "Ik ruik een plasgrap. Die is lekker flauw!",
+)
+CHEEK_REACTIONS_GENTLE = (
+    "Hihi, dat kietelt!", "Hé, blijf van mijn wang!", "Oei, een kietelvinger!",
+    "Philip, ben jij mij aan het kietelen?", "Oliver, ik voel jouw vingertjes!",
+    "Hihi, zachte wangetjes graag!", "Mijn wang doet de wiebel!",
+    "Dat was een klein giechelknijpje!", "Niet te hard, ik ben kietelig!",
+    "Hé, mijn robotwang!",
+)
+CHEEK_REACTIONS_SILLY = (
+    "Hihihihi, mijn lachmotor start op!", "Stop, mijn giechelknop zit vast!",
+    "Kietelalarm! Alle wangen aan dek!", "Mijn wang zegt wiebel wobbel!",
+    "Ik lach straks mijn pixels los!", "Philip of Oliver, wie is de kietelboef?",
+    "Hahaha, mijn mond kan niet meer stilstaan!", "Mijn wang probeert weg te kruipen!",
+    "Kriebel krabbel, robotwabbel!", "Je hebt turbokietelen ontgrendeld!",
+    "Hahaha! Straks laat mijn lachmotor een scheet!", "Prrrrt! Mijn wang deed dat, echt waar!",
+    "Stop, ik plas bijna in mijn denkbeeldige robotbroek!", "Hihi! Er ontsnapte een giechelscheetje!",
+    "Mijn wang denkt dat hij een pratende bil is!", "Kietel me niet, straks roep ik poep! POEP!",
+)
+CHEEK_REACTIONS_DRAMATIC = (
+    "STOP! IK KRIJG KORTSLUITING VAN HET LACHEN!", "HAHAHAHA, RED MIJN WANGEN!",
+    "Code giechel! Mijn lachmotor draait te snel!", "Philip! Oliver! Ik geef me over!",
+    "Mijn wangen gaan ervandoor!", "Ik geef me over aan de kietelvinger!",
+    "Alarm! Onbestuurbare robotlach!", "Mijn laatste woorden zijn: hihihihi!",
+    "De kietelboef heeft gewonnen!", "Oké, stop! Mijn lachgeheugen is vol!",
+    "STOP! IK PLAS BIJNA OLIE VAN HET LACHEN!", "ALARM! DUIZEND GIECHELSCHETEN!",
+    "HAHAHA! DE POEPMOPPENMACHINE SLAAT OP HOL!", "PRRRT! Dat was een noodscheet van het lachen!",
+    "Mijn robotonderbroek kan dit niet meer aan!", "Code bruin! De kieteldrollen komen eraan!",
+)
+SLEEP_REACTIONS = (
+    "Slaapstand gestart. Welterusten... zzz.", "Mijn oogjes worden zwaar... zzz.",
+    "Robot naar bed. Geen koekjes meer na middernacht.",
+)
+WAKE_REACTIONS = (
+    "WAAH! Ik ben wakker!", "O! Goedemorgen... of is het middag?",
+    "Wie maakte mij wakker? Was het Philip of Oliver?", "Systeem wakker! Waar zijn de koekjes?",
+)
+SNORE_REACTIONS = (
+    "Grrrrrrrr... pfffffff... SNURK!",
+    "Chrrrrrr... pfoeeee... honk, snurk!",
+    "Rrrrronk... zzzzz... PFOEF!",
+    "GROOOONK... piep... snurk snurk!",
+    "Chrrrrrrrr... ik droom van koekjes... SNURK!",
+    "Pfoeeeeee... ronk ronk... zzzzz!",
+)
+HICCUP_REACTIONS = (
+    "Hik! O nee... hik! Ik heb de hik! Raak mijn gezicht aan om te helpen.",
+    "Hik! Mijn hikmodule staat aan. Wie kan hem stoppen?",
+    "O jee... hik! Er zit een sprongetje in mijn babbelmachine!",
+)
+HICCUP_CURE_REACTIONS = (
+    "De hik is weg! Jij bent een echte robothulp!", "Hik genezen. Philip of Oliver, bedankt!",
+    "Hoera, mijn babbelmachine doet weer normaal!", "Weg hik! Dat was knap gedaan!",
+)
 
 
 def wake_voice() -> dict[str, bool]:
@@ -68,6 +520,210 @@ def wake_voice() -> dict[str, bool]:
         detail = " ".join((result.stderr or result.stdout or "ROS publish failed").split())
         raise RuntimeError(f"Voice wake unavailable: {detail[-240:]}")
     return {"ok": True}
+
+
+def queue_dashboard_tts(
+    text: str, style: str = "", effect: str = "", listen_after: bool = False,
+    replace_pending: bool = False,
+) -> None:
+    try:
+        DASHBOARD_TTS_REQUEST_DIR.mkdir(parents=True, exist_ok=True)
+        request_id = f"{time.time_ns()}-{secrets.token_hex(3)}"
+        temporary = DASHBOARD_TTS_REQUEST_DIR / f"{request_id}.tmp"
+        destination = DASHBOARD_TTS_REQUEST_DIR / f"{request_id}.json"
+        effective_style = style or ("whisper" if WHISPER_MODE else "")
+        temporary.write_text(json.dumps({
+            "text": text, "style": effective_style, "effect": effect,
+            "listen_after": listen_after,
+            "replace_pending": replace_pending,
+        }, ensure_ascii=False), encoding="utf-8")
+        os.replace(temporary, destination)
+    except OSError as error:
+        raise RuntimeError(f"Interactive reaction unavailable: {error}") from error
+
+
+def remembered_child_name() -> str:
+    """Read the short-lived identity learned by the voice dialogue."""
+    try:
+        state = json.loads(CHILD_IDENTITY_STATE.read_text(encoding="utf-8"))
+        name = str(state.get("name", ""))
+        expires_at = float(state.get("expires_at", 0))
+        return name if name in {"Oliver", "Philip"} and expires_at > time.time() else ""
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return ""
+
+
+def choose_child_aware_reaction(reactions: tuple[str, ...]) -> str:
+    """Avoid guessing the wrong brother while temporary identity is known."""
+    child = remembered_child_name()
+    if not child:
+        return secrets.choice(reactions)
+    other = "Philip" if child == "Oliver" else "Oliver"
+    compatible = tuple(reaction for reaction in reactions if other.lower() not in reaction.lower())
+    if not compatible:
+        compatible = reactions
+    personalized = tuple(reaction for reaction in compatible if child.lower() in reaction.lower())
+    if personalized and secrets.randbelow(100) < 65:
+        return secrets.choice(personalized)
+    return secrets.choice(compatible)
+
+
+def queue_dashboard_motion(action: str, wait_for_speaking: bool = False) -> dict[str, object]:
+    """Ask the persistent ROS collector for one guarded motion reaction."""
+    if action not in {"angry-wiggle", "red-lunge", "talk-rock", "talk-recoil", "hiccup-jolt", "wake-stretch"}:
+        raise ValueError("Unknown dashboard motion")
+    try:
+        DASHBOARD_MOTION_REQUEST_DIR.mkdir(parents=True, exist_ok=True)
+        request_id = f"{time.time_ns()}-{secrets.token_hex(3)}"
+        temporary = DASHBOARD_MOTION_REQUEST_DIR / f"{request_id}.tmp"
+        destination = DASHBOARD_MOTION_REQUEST_DIR / f"{request_id}.json"
+        temporary.write_text(json.dumps({
+            "action": action,
+            "created": time.time(),
+            "wait_for_speaking": wait_for_speaking,
+            "max_age": 0.6 if action == "hiccup-jolt" else 10.0,
+        }), encoding="utf-8")
+        os.replace(temporary, destination)
+    except OSError as error:
+        raise RuntimeError(f"Motion reaction unavailable: {error}") from error
+    return {"ok": True, "queued": True, "action": action}
+
+
+def queue_angry_wiggle() -> dict[str, object]:
+    """Backward-compatible helper for the yellow anger reaction."""
+    return queue_dashboard_motion("angry-wiggle")
+
+
+def maybe_queue_talking_motion(intensity: int = 1) -> None:
+    """Occasionally add a tiny base gesture synchronized to spoken audio."""
+    global TALK_MOTION_LAST_TIME
+    chance = {1: 55, 2: 72, 3: 88}.get(intensity, 55)
+    if secrets.randbelow(100) >= chance:
+        return
+    with TALK_MOTION_LOCK:
+        now = time.monotonic()
+        if now - TALK_MOTION_LAST_TIME < 2.5:
+            return
+        TALK_MOTION_LAST_TIME = now
+    action = secrets.choice(("talk-rock", "talk-recoil"))
+    queue_dashboard_motion(action, wait_for_speaking=True)
+
+
+def speak_pinch_reaction() -> dict[str, object]:
+    """Send one varied Dutch eye-pinch reaction through the existing TTS path."""
+    global PINCH_LAST_TIME, PINCH_LAST_REACTION, PINCH_STREAK, PINCH_STREAK_TIME
+    with PINCH_LOCK:
+        now = time.monotonic()
+        if now - PINCH_LAST_TIME < 1.1:
+            return {"ok": True, "skipped": True}
+        PINCH_STREAK = PINCH_STREAK + 1 if now - PINCH_STREAK_TIME < 8.0 else 1
+        PINCH_STREAK_TIME = now
+        reaction_group = (
+            PINCH_REACTIONS_GENTLE if PINCH_STREAK <= 2
+            else PINCH_REACTIONS_SILLY if PINCH_STREAK <= 4
+            else PINCH_REACTIONS_DRAMATIC
+        )
+        group_start = PINCH_REACTIONS.index(reaction_group[0])
+        choices = [
+            group_start + index for index in range(len(reaction_group))
+            if group_start + index != PINCH_LAST_REACTION
+        ]
+        child = remembered_child_name()
+        if child:
+            other = "Philip" if child == "Oliver" else "Oliver"
+            compatible = [index for index in choices if other.lower() not in PINCH_REACTIONS[index].lower()]
+            if compatible:
+                choices = compatible
+            personalized = [index for index in choices if child.lower() in PINCH_REACTIONS[index].lower()]
+            if personalized and secrets.randbelow(100) < 65:
+                choices = personalized
+        reaction_index = secrets.choice(choices)
+        reaction = PINCH_REACTIONS[reaction_index]
+        PINCH_LAST_TIME = now
+        PINCH_LAST_REACTION = reaction_index
+    queue_dashboard_tts(reaction, listen_after=True, replace_pending=True)
+    maybe_queue_talking_motion(1 if PINCH_STREAK <= 2 else 2 if PINCH_STREAK <= 4 else 3)
+    return {"ok": True, "reaction": reaction}
+
+
+def speak_mouth_pinch_reaction() -> dict[str, object]:
+    """Send an escalating Dutch mouth-pinch reaction through TTS."""
+    global MOUTH_PINCH_LAST_TIME, MOUTH_PINCH_LAST_REACTION
+    global MOUTH_PINCH_STREAK, MOUTH_PINCH_STREAK_TIME
+    with MOUTH_PINCH_LOCK:
+        now = time.monotonic()
+        if now - MOUTH_PINCH_LAST_TIME < 1.1:
+            return {"ok": True, "skipped": True}
+        MOUTH_PINCH_STREAK = MOUTH_PINCH_STREAK + 1 if now - MOUTH_PINCH_STREAK_TIME < 8.0 else 1
+        MOUTH_PINCH_STREAK_TIME = now
+        reaction_group = (
+            MOUTH_REACTIONS_GENTLE if MOUTH_PINCH_STREAK <= 2
+            else MOUTH_REACTIONS_SILLY if MOUTH_PINCH_STREAK <= 4
+            else MOUTH_REACTIONS_DRAMATIC
+        )
+        group_start = MOUTH_REACTIONS.index(reaction_group[0])
+        choices = [
+            group_start + index for index in range(len(reaction_group))
+            if group_start + index != MOUTH_PINCH_LAST_REACTION
+        ]
+        child = remembered_child_name()
+        if child:
+            other = "Philip" if child == "Oliver" else "Oliver"
+            compatible = [index for index in choices if other.lower() not in MOUTH_REACTIONS[index].lower()]
+            if compatible:
+                choices = compatible
+            personalized = [index for index in choices if child.lower() in MOUTH_REACTIONS[index].lower()]
+            if personalized and secrets.randbelow(100) < 65:
+                choices = personalized
+        reaction_index = secrets.choice(choices)
+        reaction = MOUTH_REACTIONS[reaction_index]
+        MOUTH_PINCH_LAST_TIME = now
+        MOUTH_PINCH_LAST_REACTION = reaction_index
+    queue_dashboard_tts(reaction, listen_after=True, replace_pending=True)
+    maybe_queue_talking_motion(1 if MOUTH_PINCH_STREAK <= 2 else 2 if MOUTH_PINCH_STREAK <= 4 else 3)
+    return {"ok": True, "reaction": reaction}
+
+
+def face_interaction(action: str) -> dict[str, object]:
+    global CHEEK_LAST_TIME, CHEEK_STREAK, WHISPER_MODE
+    with FACE_LOCK:
+        now = time.monotonic()
+        if action == "nose":
+            reaction = choose_child_aware_reaction(NOSE_REACTIONS)
+            effect, style = "nose", ""
+        elif action == "cheek":
+            CHEEK_STREAK = CHEEK_STREAK + 1 if now - CHEEK_LAST_TIME < 6.0 else 1
+            CHEEK_LAST_TIME = now
+            group = CHEEK_REACTIONS_GENTLE if CHEEK_STREAK <= 2 else CHEEK_REACTIONS_SILLY if CHEEK_STREAK <= 4 else CHEEK_REACTIONS_DRAMATIC
+            reaction, effect, style = choose_child_aware_reaction(group), "", ""
+        elif action == "sleep":
+            reaction, effect, style = secrets.choice(SLEEP_REACTIONS), "", "soft"
+        elif action == "wake":
+            reaction, effect, style = choose_child_aware_reaction(WAKE_REACTIONS), "nose", "loud"
+        elif action == "snore":
+            reaction, effect, style = secrets.choice(SNORE_REACTIONS), "", "loud"
+        elif action == "hiccup":
+            reaction, effect, style = secrets.choice(HICCUP_REACTIONS), "", "hiccup"
+        elif action == "hiccup-cure":
+            reaction, effect, style = choose_child_aware_reaction(HICCUP_CURE_REACTIONS), "", ""
+        elif action == "whisper-on":
+            WHISPER_MODE = True
+            reaction, effect, style = "Sssst... fluistermodus aan. Nu praat ik heel zachtjes.", "", "whisper"
+        elif action == "whisper-off":
+            WHISPER_MODE = False
+            reaction, effect, style = "FLUISTERMODUS UIT! IK KAN WEER HARD PRATEN!", "nose", "loud"
+        else:
+            raise ValueError("Unknown face interaction")
+    listen_after = action in {"nose", "cheek", "hiccup-cure", "wake"}
+    queue_dashboard_tts(
+        reaction, style=style, effect=effect, listen_after=listen_after,
+        replace_pending=True,
+    )
+    if action == "wake":
+        queue_dashboard_motion("wake-stretch", wait_for_speaking=True)
+    elif action in {"nose", "cheek", "hiccup", "hiccup-cure", "whisper-off"}:
+        maybe_queue_talking_motion(3 if action == "cheek" and CHEEK_STREAK >= 5 else 1)
+    return {"ok": True, "reaction": reaction, "whisper": WHISPER_MODE}
 
 
 def eyes_kiosk_state() -> dict[str, bool]:
@@ -1021,6 +1677,19 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        if route == "/api/voice/state":
+            telemetry = robot_telemetry()
+            payload = json.dumps({
+                "speech": telemetry.get("speech", {}),
+                "activity": telemetry.get("activity", {}),
+            }).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if route == "/api/history":
             payload = json.dumps(HISTORY.snapshot()).encode("utf-8")
             self.send_response(200)
@@ -1179,6 +1848,90 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.dumps(open_eyes_kiosk() if route.endswith("/open") else close_eyes_kiosk()).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route in ("/api/eyes/pinch", "/api/mouth/pinch"):
+            try:
+                reaction = speak_mouth_pinch_reaction() if route == "/api/mouth/pinch" else speak_pinch_reaction()
+                payload = json.dumps(reaction).encode("utf-8")
+                status_code = 200
+            except RuntimeError as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 503
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route in ("/api/eyes/angry-wiggle", "/api/eyes/red-lunge"):
+            # This endpoint can move the chassis and is intended only for the
+            # native Eyes kiosk running on the robot itself.
+            if self.client_address[0] not in ("127.0.0.1", "::1"):
+                self.send_error(403, "Angry wiggle is local-only")
+                return
+            try:
+                action = "red-lunge" if route.endswith("/red-lunge") else "angry-wiggle"
+                payload = json.dumps(queue_dashboard_motion(action)).encode("utf-8")
+                status_code = 200
+            except (RuntimeError, ValueError) as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 503
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route == "/api/face/hiccup-jolt":
+            if self.client_address[0] not in ("127.0.0.1", "::1"):
+                self.send_error(403, "Hiccup motion is local-only")
+                return
+            try:
+                payload = json.dumps(queue_dashboard_motion("hiccup-jolt")).encode("utf-8")
+                status_code = 200
+            except (RuntimeError, ValueError) as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 503
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route == "/api/face/wake-motion":
+            if self.client_address[0] not in ("127.0.0.1", "::1"):
+                self.send_error(403, "Wake motion is local-only")
+                return
+            try:
+                payload = json.dumps(queue_dashboard_motion("wake-stretch")).encode("utf-8")
+                status_code = 200
+            except (RuntimeError, ValueError) as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 503
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route.startswith("/api/face/"):
+            try:
+                action = route.removeprefix("/api/face/")
+                payload = json.dumps(face_interaction(action)).encode("utf-8")
+                status_code = 200
+            except (RuntimeError, ValueError) as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 400
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)

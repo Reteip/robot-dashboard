@@ -21,7 +21,10 @@ ApplicationWindow {
     property var selectedModeServices: []
     property int activePage: 1
     property string eyeMood: "awake"
+    property string voiceState: "idle"
+    property string voiceActivity: "idle"
     property bool eyesSleeping: false
+    property bool whisperMode: false
     property bool eyesButtonPressed: false
     property bool statusButtonPressed: false
     property bool mapSaveBusy: false
@@ -91,6 +94,14 @@ ApplicationWindow {
             if (error) notice = "Voice wake failed · " + error
         })
     }
+    function toggleEyesSleep() {
+        eyesSleeping = !eyesSleeping
+        request(eyesSleeping ? "/api/face/sleep" : "/api/face/wake", "POST", {}, function() {})
+    }
+    function toggleWhisperMode() {
+        whisperMode = !whisperMode
+        request(whisperMode ? "/api/face/whisper-on" : "/api/face/whisper-off", "POST", {}, function() {})
+    }
     function refresh() {
         request("/api/status", "GET", undefined, function(data, error) {
             if (error) { notice = "Dashboard API unavailable · " + error; return }
@@ -113,6 +124,18 @@ ApplicationWindow {
             if (!error && !data.active && activePage === 0) { activePage = 1; refreshHistory() }
         })
     }
+    function refreshVoice() {
+        request("/api/voice/state", "GET", undefined, function(data, error) {
+            if (error) return
+            var speech = (data || {}).speech || ({})
+            var nextState = String(speech.state || "idle")
+            voiceActivity = String(((data || {}).activity || {}).state || "idle")
+            voiceState = nextState
+            if (nextState === "listening") eyeMood = "listening"
+            else if (nextState === "speaking" || speech.speaking) eyeMood = "speaking"
+            else if (eyeMood === "listening" || eyeMood === "speaking") eyeMood = "awake"
+        })
+    }
     function deriveEyeMood(data) {
         var telemetryData = data.telemetry || ({})
         var motion = telemetryData.motion || ({})
@@ -124,7 +147,8 @@ ApplicationWindow {
         var temperature = Number((data.system || {}).temperature || 0)
         if (activity.state === "alert") return "alert"
         if (!(data.ros || {}).online) return "offline"
-        if (speech.speaking && speech.text) return "speaking"
+        if (String(speech.state || "idle") === "listening") return "listening"
+        if (String(speech.state || "idle") === "speaking" || speech.speaking) return "speaking"
         if (battery.available && Number(battery.percent) <= 15) return "tired"
         if (temperature >= 75) return "tired"
         if (Math.abs(Number(motion.linear_mps || 0)) > .02 || Math.abs(Number(motion.angular_dps || 0)) > 2) return "moving"
@@ -339,12 +363,16 @@ ApplicationWindow {
         return "#8098a8"
     }
     Component.onCompleted: {
+        // Start in the same GPU-rendered Eyes mode used by the F1/Eyes
+        // control. The API call is idempotent when the overlay is already up.
+        openShaderEyes()
         refresh()
         // Load the service model eagerly. This keeps Services drawable when it
         // is selected during kiosk startup as well as after normal navigation.
         refreshServices()
     }
     Timer { interval: 2000; running: true; repeat: true; onTriggered: app.refresh() }
+    Timer { interval: 150; running: true; repeat: true; onTriggered: app.refreshVoice() }
 
     Rectangle { anchors.fill: parent; color: "#06111e" }
     Rectangle { anchors.fill: parent; color: "transparent"; border.color: "#123853"; border.width: 2; radius: 20 }
@@ -399,7 +427,17 @@ ApplicationWindow {
                     width: crtStage.width * .9135; height: crtStage.height * .704
                     clip: true
                     Image { anchors.fill: parent; source: "../assets/crt-screen-texture.png"; fillMode: Image.Stretch; smooth: true }
-                    EyesFace { anchors.fill: parent; mood: app.eyesSleeping ? "sleeping" : app.eyeMood; activity: String(app.value("telemetry.activity.state", "idle")); turnRate: Number(app.value("telemetry.motion.angular_dps", 0)); performanceMode: false }
+                    EyesFace {
+                        anchors.fill: parent
+                        mood: app.eyesSleeping ? "sleeping" : app.eyeMood
+                        voiceState: app.voiceState
+                        whisperMode: app.whisperMode
+                        activity: app.voiceActivity
+                        turnRate: Number(app.value("telemetry.motion.angular_dps", 0))
+                        performanceMode: false
+                        onMouthPinched: app.request("/api/mouth/pinch", "POST", {}, function() {})
+                        onMouthLongPressed: app.toggleWhisperMode()
+                    }
                     // One raster treatment spans the entire CRT display;
                     // neither eye owns a glow, scanline, or pixel background.
                     Repeater {
@@ -438,7 +476,7 @@ ApplicationWindow {
                 width: crtStage.width * .16; height: crtStage.height * .10
                 x: crtStage.x + crtStage.width * .17; y: crtStage.y + crtStage.height * .81
                 onPressed: app.eyesButtonPressed = true
-                onReleased: { app.eyesButtonPressed = false; app.eyesSleeping = !app.eyesSleeping; if (!app.eyesSleeping) app.refresh() }
+                onReleased: { app.eyesButtonPressed = false; app.toggleEyesSleep(); if (!app.eyesSleeping) app.refresh() }
             }
             MouseArea {
                 width: crtStage.width * .17; height: crtStage.height * .10

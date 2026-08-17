@@ -1,3 +1,4 @@
+import json
 import math
 import sqlite3
 import struct
@@ -35,6 +36,45 @@ class TelemetryMathTests(unittest.TestCase):
     def test_quaternion_to_euler_yaw(self):
         half = math.radians(45)
         self.assertEqual(telemetry.quaternion_to_euler(0, 0, math.sin(half), math.cos(half)), [0.0, 0.0, 90.0])
+
+    def test_angry_wiggle_is_balanced_and_stops(self):
+        self.assertEqual(0.22, telemetry.angry_wiggle_velocity(0.0))
+        self.assertEqual(-0.22, telemetry.angry_wiggle_velocity(0.4))
+        self.assertEqual(0.22, telemetry.angry_wiggle_velocity(1.1))
+        self.assertEqual(-0.22, telemetry.angry_wiggle_velocity(1.5))
+        self.assertIsNone(telemetry.angry_wiggle_velocity(2.1))
+        impulse = sum(velocity * duration for velocity, duration in telemetry.ANGRY_WIGGLE_PHASES)
+        self.assertAlmostEqual(0.0, impulse)
+
+    def test_talking_motion_forms_a_repeatable_balanced_cadence(self):
+        for action in ("talk-rock", "talk-recoil"):
+            phases = telemetry.MOTION_PROFILES[action]
+            self.assertAlmostEqual(0.0, sum(linear * duration for linear, _, duration in phases))
+            self.assertAlmostEqual(0.0, sum(angular * duration for _, angular, duration in phases))
+            duration = telemetry.motion_profile_duration(action)
+            self.assertGreater(duration, 0.5)
+            self.assertIsNotNone(telemetry.motion_velocity(action, 0.1 % duration))
+
+    def test_red_lunge_moves_five_centimetres_and_returns(self):
+        phases = telemetry.MOTION_PROFILES["red-lunge"]
+        self.assertAlmostEqual(0.05, phases[0][0] * phases[0][2])
+        self.assertAlmostEqual(0.0, sum(linear * duration for linear, _, duration in phases))
+        self.assertEqual((0.08, 0.0), telemetry.motion_velocity("red-lunge", 0.1))
+        self.assertEqual((-0.08, 0.0), telemetry.motion_velocity("red-lunge", 0.9))
+        self.assertIsNone(telemetry.motion_velocity("red-lunge", 1.5))
+
+    def test_hiccup_jolt_is_tiny_fast_and_balanced(self):
+        phases = telemetry.MOTION_PROFILES["hiccup-jolt"]
+        self.assertAlmostEqual(0.0048, phases[0][0] * phases[0][2])
+        self.assertAlmostEqual(0.0, sum(linear * duration for linear, _, duration in phases))
+        self.assertLessEqual(sum(duration for _, _, duration in phases), 0.16)
+
+    def test_wake_stretch_wiggles_and_returns_to_its_start(self):
+        phases = telemetry.MOTION_PROFILES["wake-stretch"]
+        self.assertAlmostEqual(0.0, sum(linear * duration for linear, _, duration in phases))
+        self.assertAlmostEqual(0.0, sum(angular * duration for _, angular, duration in phases))
+        self.assertTrue(any(abs(linear) > 0 for linear, _, _ in phases))
+        self.assertTrue(any(abs(angular) > 0 for _, angular, _ in phases))
 
     def test_velocity_command_is_recorded_as_activity(self):
         class Collector:
@@ -276,6 +316,25 @@ class TelemetryMathTests(unittest.TestCase):
 
 
 class ServerParsingTests(unittest.TestCase):
+    def test_child_identity_is_temporary_and_filters_wrong_name(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state_path = Path(directory) / "child.json"
+            state_path.write_text(json.dumps({
+                "name": "Oliver", "expires_at": time.time() + 60,
+            }))
+            with mock.patch("server.CHILD_IDENTITY_STATE", state_path):
+                self.assertEqual("Oliver", server.remembered_child_name())
+                for _ in range(20):
+                    reaction = server.choose_child_aware_reaction((
+                        "Philip, ben jij dat?", "Oliver, leuk dat jij er bent!", "Hallo daar!",
+                    ))
+                    self.assertNotIn("Philip", reaction)
+            state_path.write_text(json.dumps({
+                "name": "Oliver", "expires_at": time.time() - 1,
+            }))
+            with mock.patch("server.CHILD_IDENTITY_STATE", state_path):
+                self.assertEqual("", server.remembered_child_name())
+
     def test_voice_wake_publishes_dashboard_event(self):
         with mock.patch("server.subprocess.run") as run:
             run.return_value = mock.Mock(returncode=0, stdout="published", stderr="")
@@ -283,6 +342,74 @@ class ServerParsingTests(unittest.TestCase):
         command = run.call_args.args[0]
         self.assertIn("/dashboard_wakeup", command)
         self.assertIn("std_msgs/msg/Bool", command)
+
+    def test_eye_pinch_uses_a_large_dutch_tts_reaction_pool(self):
+        self.assertGreaterEqual(len(server.PINCH_REACTIONS), 160)
+        self.assertTrue(any("scheet" in reaction.lower() for reaction in server.PINCH_REACTIONS))
+        self.assertTrue(any("poep" in reaction.lower() or "drol" in reaction.lower() for reaction in server.PINCH_REACTIONS))
+        with tempfile.TemporaryDirectory() as directory:
+            request_dir = Path(directory) / "tts-requests"
+            with mock.patch("server.DASHBOARD_TTS_REQUEST_DIR", request_dir), \
+                 mock.patch("server.time.monotonic", return_value=100.0):
+                server.PINCH_LAST_TIME = 0.0
+                server.PINCH_LAST_REACTION = -1
+                server.PINCH_STREAK = 0
+                server.PINCH_STREAK_TIME = 0.0
+                result = server.speak_pinch_reaction()
+            self.assertIn(result["reaction"], server.PINCH_REACTIONS_GENTLE)
+            request_path = next(request_dir.glob("*.json"))
+            request = json.loads(request_path.read_text())
+            self.assertEqual(result["reaction"], request["text"])
+            self.assertTrue(request["replace_pending"])
+
+    def test_angry_wiggle_queues_a_motion_request_atomically(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch("server.DASHBOARD_MOTION_REQUEST_DIR", Path(directory) / "motion-requests"):
+            result = server.queue_angry_wiggle()
+            request_path = next(server.DASHBOARD_MOTION_REQUEST_DIR.glob("*.json"))
+            request = json.loads(request_path.read_text())
+        self.assertTrue(result["queued"])
+        self.assertEqual("angry-wiggle", request["action"])
+        self.assertFalse(request["wait_for_speaking"])
+
+    def test_mouth_pinch_uses_a_large_dutch_tts_reaction_pool(self):
+        self.assertGreaterEqual(len(server.MOUTH_REACTIONS), 160)
+        self.assertTrue(any("scheet" in reaction.lower() for reaction in server.MOUTH_REACTIONS))
+        self.assertTrue(any("poep" in reaction.lower() or "drol" in reaction.lower() for reaction in server.MOUTH_REACTIONS))
+        with tempfile.TemporaryDirectory() as directory:
+            request_dir = Path(directory) / "tts-requests"
+            with mock.patch("server.DASHBOARD_TTS_REQUEST_DIR", request_dir), \
+                 mock.patch("server.time.monotonic", return_value=100.0):
+                server.MOUTH_PINCH_LAST_TIME = 0.0
+                server.MOUTH_PINCH_LAST_REACTION = -1
+                server.MOUTH_PINCH_STREAK = 0
+                server.MOUTH_PINCH_STREAK_TIME = 0.0
+                result = server.speak_mouth_pinch_reaction()
+            self.assertIn(result["reaction"], server.MOUTH_REACTIONS_GENTLE)
+            request_path = next(request_dir.glob("*.json"))
+            request = json.loads(request_path.read_text())
+            self.assertEqual(result["reaction"], request["text"])
+            self.assertTrue(request["replace_pending"])
+
+    def test_snore_reactions_are_loud_and_varied(self):
+        self.assertGreaterEqual(len(server.SNORE_REACTIONS), 5)
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch("server.DASHBOARD_TTS_REQUEST_DIR", Path(directory) / "tts-requests"):
+            result = server.face_interaction("snore")
+            request_path = next(server.DASHBOARD_TTS_REQUEST_DIR.glob("*.json"))
+            request = json.loads(request_path.read_text())
+        self.assertIn(result["reaction"], server.SNORE_REACTIONS)
+        self.assertEqual("loud", request["style"])
+
+    def test_touch_wake_queues_a_speech_synchronised_stretch(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch("server.DASHBOARD_TTS_REQUEST_DIR", Path(directory) / "tts-requests"), \
+             mock.patch("server.DASHBOARD_MOTION_REQUEST_DIR", Path(directory) / "motion-requests"):
+            server.face_interaction("wake")
+            request_path = next(server.DASHBOARD_MOTION_REQUEST_DIR.glob("*.json"))
+            request = json.loads(request_path.read_text())
+        self.assertEqual("wake-stretch", request["action"])
+        self.assertTrue(request["wait_for_speaking"])
 
     def test_service_proxy_allows_clean_shutdown_window(self):
         source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
