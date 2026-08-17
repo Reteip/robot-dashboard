@@ -64,7 +64,7 @@ Rectangle {
     }
     Rectangle {
         id: imageFrame
-        x: 14; y: 42; width: parent.width - 28; height: parent.height - (root.navigationMode ? 242 : 92)
+        x: 14; y: 42; width: parent.width - 28; height: parent.height - (root.navigationMode ? 276 : 92)
         color: "#071925"; border.color: "#173d52"; radius: 7; clip: true
         Item {
             id: mapSurface
@@ -175,31 +175,73 @@ Rectangle {
             color: "#718fa2"; font.pixelSize: 13; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter
         }
     }
-    Row {
-        id: toolRow
+    Rectangle {
+        id: workflowPanel
         visible: root.navigationMode
-        x: 14; anchors.bottom: actionRow.top; anchors.bottomMargin: 7; spacing: 6
-        Repeater { model: [["initial-pose", "1 · SET START"], ["goal", "2 · SEND GOAL"], ["waypoint", "3 · ADD WAYPOINT"]]
-            delegate: Rectangle { width: 145; height: 34; radius: 6; color: root.placementMode === modelData[0] ? "#124233" : "#0a2536"; border.color: root.placementMode === modelData[0] ? root.accent : "#28617e"
-                Text { anchors.centerIn: parent; text: modelData[1]; color: root.placementMode === modelData[0] ? root.accent : "#a7c7d8"; font.pixelSize: 9; font.bold: true }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.placementModeRequested(modelData[0]) }
+        x: 14; width: parent.width - 28; height: 112
+        anchors.bottom: libraryEdit.top; anchors.bottomMargin: 9
+        color: "#061622"; border.color: "#1d4d68"; radius: 8
+        Row {
+            anchors.fill: parent; anchors.margins: 8; spacing: 8
+            Rectangle {
+                width: 174; height: parent.height; radius: 7
+                color: root.placementMode === "initial-pose" ? "#123d32" : "#092535"
+                border.color: root.placementMode === "initial-pose" ? root.accent : "#28617e"
+                Column {
+                    anchors.fill: parent; anchors.margins: 9; spacing: 5
+                    Text { text: "1 · LOCALIZE ROBOT"; color: root.accent; font.pixelSize: 11; font.bold: true }
+                    Text { width: parent.width; text: root.robotPose.available ? "Position known. Reset only if the R marker is wrong." : "Required: tap the robot's real position on the map."; color: "#8fb1c4"; font.pixelSize: 9; wrapMode: Text.WordWrap }
+                    Button { width: parent.width; height: 31; text: root.robotPose.available ? "RESET START" : "SET START"
+                        onClicked: root.placementModeRequested("initial-pose")
+                        contentItem: Text { text: parent.text; color: "#d8f4e6"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        background: Rectangle { radius: 5; color: "#10402f"; border.color: root.accent }
+                    }
+                }
             }
-        }
-    }
-    Row {
-        id: actionRow
-        visible: root.navigationMode
-        x: 14; anchors.bottom: libraryEdit.top; anchors.bottomMargin: 7; spacing: 6
-        Repeater { model: [["target", "▶ TARGET"], ["run", "▶ RUN ROUTE"], ["undo", "↶ UNDO"], ["clear", "× CLEAR"], ["cancel", "■ CANCEL"]]
-            delegate: Rectangle { width: 86; height: 34; radius: 6; color: modelData[0] === "cancel" ? "#321921" : "#0a2536"; border.color: modelData[0] === "cancel" ? "#a34553" : "#28617e"
-                Text { anchors.centerIn: parent; text: modelData[1]; color: modelData[0] === "cancel" ? "#ff8290" : "#a7c7d8"; font.pixelSize: 9; font.bold: true }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: {
-                    if (modelData[0] === "target") root.runTargetRequested()
-                    else if (modelData[0] === "run") root.runWaypointsRequested()
-                    else if (modelData[0] === "undo") root.undoWaypointRequested()
-                    else if (modelData[0] === "clear") root.clearWaypointsRequested()
-                    else root.cancelRequested()
-                } }
+            Rectangle {
+                width: (parent.width - 190) * 0.43; height: parent.height; radius: 7
+                color: root.placementMode === "goal" ? "#0d3346" : "#092535"
+                border.color: root.placementMode === "goal" ? "#24b8ff" : "#28617e"
+                Column {
+                    anchors.fill: parent; anchors.margins: 9; spacing: 5
+                    Text { text: "2A · SINGLE TARGET"; color: "#5acbff"; font.pixelSize: 11; font.bold: true }
+                    Text { text: "Pick one destination, then explicitly start driving."; color: "#8fb1c4"; font.pixelSize: 9 }
+                    Row { spacing: 7
+                        Button { width: 130; height: 34; text: "PICK TARGET"; onClicked: root.placementModeRequested("goal")
+                            contentItem: Text { text: parent.text; color: "#d8effb"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            background: Rectangle { radius: 5; color: "#0b3145"; border.color: "#24b8ff" }
+                        }
+                        Button { width: 145; height: 34; text: "▶ GO TO TARGET"; enabled: root.goalMarker && root.goalMarker.nx !== undefined; onClicked: root.runTargetRequested()
+                            contentItem: Text { text: parent.text; color: parent.enabled ? "#d8effb" : "#607786"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            background: Rectangle { radius: 5; color: "#0b3145"; border.color: parent.enabled ? "#24b8ff" : "#405464" }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                width: parent.width - 190 - ((parent.width - 190) * 0.43); height: parent.height; radius: 7
+                color: root.placementMode === "waypoint" ? "#3b3217" : "#092535"
+                border.color: root.placementMode === "waypoint" ? "#f0ae36" : "#28617e"
+                Column {
+                    anchors.fill: parent; anchors.margins: 9; spacing: 5
+                    Text { text: "2B · MULTI-STOP WAYPOINT ROUTE"; color: "#f0c05b"; font.pixelSize: 11; font.bold: true }
+                    Text { text: "Add numbered stops, then run them in order. Queued: " + root.waypoints.length; color: "#8fb1c4"; font.pixelSize: 9 }
+                    Row { spacing: 6
+                        Repeater { model: [["add", "ADD STOP"], ["run", "▶ RUN ROUTE"], ["undo", "UNDO"], ["clear", "CLEAR"]]
+                            delegate: Button { width: modelData[0] === "run" ? 118 : 78; height: 34; text: modelData[1]
+                                enabled: modelData[0] === "add" || root.waypoints.length > 0
+                                onClicked: {
+                                    if (modelData[0] === "add") root.placementModeRequested("waypoint")
+                                    else if (modelData[0] === "run") root.runWaypointsRequested()
+                                    else if (modelData[0] === "undo") root.undoWaypointRequested()
+                                    else root.clearWaypointsRequested()
+                                }
+                                contentItem: Text { text: parent.text; color: parent.enabled ? "#f4dfb4" : "#607786"; font.pixelSize: 9; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                background: Rectangle { radius: 5; color: "#302815"; border.color: parent.enabled ? "#c18c2e" : "#405464" }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -208,11 +250,11 @@ Rectangle {
         visible: root.navigationMode
         x: 14; anchors.bottom: librarySelect.top; anchors.bottomMargin: 7; spacing: 6
         TextField {
-            id: itemName; width: 210; height: 34; placeholderText: "Name this target or route"
+            id: itemName; width: 210; height: 34; placeholderText: "Place or route label"
             color: "#d9effc"; font.pixelSize: 10; selectByMouse: true
             background: Rectangle { radius: 6; color: "#061a28"; border.color: "#28617e" }
         }
-        Repeater { model: [["target", "SAVE TARGET"], ["route", "SAVE ROUTE"]]
+        Repeater { model: [["target", "SAVE PLACE"], ["route", "SAVE ROUTE"]]
             delegate: Rectangle { width: 115; height: 34; radius: 6; color: "#0a2536"; border.color: "#28617e"
                 Text { anchors.centerIn: parent; text: modelData[1]; color: "#a7c7d8"; font.pixelSize: 9; font.bold: true }
                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.saveRequested(modelData[0], itemName.text) }
@@ -235,6 +277,10 @@ Rectangle {
                 Text { anchors.centerIn: parent; text: modelData[1]; color: modelData[0] === "delete" ? "#ff8290" : "#a7c7d8"; font.pixelSize: 9; font.bold: true }
                 MouseArea { anchors.fill: parent; enabled: savedCombo.count > 0; cursorShape: Qt.PointingHandCursor; onClicked: modelData[0] === "load" ? root.loadRequested(savedCombo.currentIndex) : root.deleteRequested(savedCombo.currentIndex) }
             }
+        }
+        Rectangle { width: 110; height: 34; radius: 6; color: "#321921"; border.color: "#a34553"
+            Text { anchors.centerIn: parent; text: "■ CANCEL"; color: "#ff8290"; font.pixelSize: 9; font.bold: true }
+            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.cancelRequested() }
         }
     }
     Text {

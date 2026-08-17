@@ -27,6 +27,7 @@ ApplicationWindow {
     property bool whisperMode: false
     property bool eyesButtonPressed: false
     property bool statusButtonPressed: false
+    property bool standardStartBusy: false
     property bool mapSaveBusy: false
     property bool mapSaveSucceeded: false
     property string mapSaveMessage: ""
@@ -175,6 +176,16 @@ ApplicationWindow {
             refreshServices()
         })
     }
+    function startStandard() {
+        if (standardStartBusy) return
+        standardStartBusy = true
+        notice = "Starting standard robot services…"
+        request("/api/service-profiles/standard/start", "POST", {}, function(_, error) {
+            standardStartBusy = false
+            notice = error ? ("Standard startup failed · " + error) : "Standard robot services started"
+            refreshServices()
+        })
+    }
     function saveMap() {
         if (mapSaveBusy) return
         mapSaveBusy = true
@@ -221,12 +232,15 @@ ApplicationWindow {
             navigationMessage = "Waypoint " + route.length + " added · add more or RUN ROUTE"
             return
         }
-        var action = navigationPlacement === "initial-pose" ? "initial-pose" : "goal"
-        navigationMessage = action === "initial-pose" ? "Setting robot start pose…" : "Sending navigation goal…"
-        request("/api/navigation/" + action, "POST", {x:point.x, y:point.y, yaw:point.yaw}, function(_, error) {
-            navigationMessage = error ? ("Navigation failed · " + error) : (action === "initial-pose" ? "Start pose set · choose SEND GOAL" : "Goal sent · robot navigating")
-            if (!error && action === "initial-pose") { navigationStartMarker = point; navigationPlacement = "goal" }
-            if (!error && action === "goal") navigationGoalMarker = point
+        if (navigationPlacement === "goal") {
+            navigationGoalMarker = point
+            navigationMessage = "Target selected · press GO TO TARGET"
+            return
+        }
+        navigationMessage = "Setting robot start pose…"
+        request("/api/navigation/initial-pose", "POST", {x:point.x, y:point.y, yaw:point.yaw}, function(_, error) {
+            navigationMessage = error ? ("Localization failed · " + error) : "Start pose set · now pick a target or build a route"
+            if (!error) { navigationStartMarker = point; navigationPlacement = "goal" }
         })
     }
     function undoWaypoint() {
@@ -488,10 +502,11 @@ ApplicationWindow {
         StatusView { status: app.status; history: app.history; cyan: app.cyan; mint: app.mint }
         ServicesView {
             services: app.services; cyan: app.cyan; mint: app.mint
+            standardStartBusy: app.standardStartBusy
             onOpenService: app.openService(service)
             onOpenMode: app.openMode(title, serviceIds)
             onServiceAction: app.serviceAction(serviceId, action)
-            onStartStandard: app.request("/api/service-profiles/standard/start", "POST", {}, function(){ app.refreshServices() })
+            onStartStandard: app.startStandard()
             onStopStack: app.request("/api/service-stack/stop", "POST", {confirm:true}, function(){ app.refreshServices() })
         }
     }
@@ -511,7 +526,7 @@ ApplicationWindow {
     Dialog {
         id: modeDetail
         modal: true; focus: true
-        width: Math.min(app.width - 120, 1320); height: Math.min(app.height - 130, 820)
+        width: Math.min(app.width - 48, 1840); height: Math.min(app.height - 48, 1000)
         anchors.centerIn: Overlay.overlay
         padding: 22
         background: Rectangle { color: "#071827"; border.color: "#2b79a8"; border.width: 2; radius: 18 }
@@ -519,7 +534,7 @@ ApplicationWindow {
             RowLayout { anchors.fill: parent; anchors.leftMargin: 26; anchors.rightMargin: 18
                 Column { Layout.fillWidth: true
                     Label { text: app.selectedModeTitle + " OPTIONS"; color: "#e0f4ff"; font.pixelSize: 27; font.bold: true }
-                    Label { text: app.selectedModeTitle === "MAPPING" ? "Start one mapper, drive the robot, then save the live map" : "Set pose/goal or build an ordered waypoint route · drag to set heading"; color: "#83abc3"; font.pixelSize: 13 }
+                    Label { text: app.selectedModeTitle === "MAPPING" ? "Start one mapper, drive the robot, then save the live map" : "Localize first · then choose ONE target or build a MULTI-STOP route · drag on the map to set heading"; color: "#83abc3"; font.pixelSize: 13 }
                 }
                 Button { text: "×"; width: 54; height: 50; onClicked: modeDetail.close()
                     contentItem: Label { text: parent.text; color: "#b7d9ef"; font.pixelSize: 30; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
@@ -530,7 +545,7 @@ ApplicationWindow {
         contentItem: RowLayout { spacing: 14
             MapView {
                 visible: app.selectedModeTitle === "MAPPING" || app.selectedModeTitle === "NAVIGATION"
-                Layout.preferredWidth: 500; Layout.fillHeight: true
+                Layout.preferredWidth: app.selectedModeTitle === "NAVIGATION" ? 1080 : 700; Layout.fillHeight: true
                 map: app.value("telemetry.map", ({})); accent: app.mint
                 saving: app.mapSaveBusy; saveSucceeded: app.mapSaveSucceeded; saveMessage: app.mapSaveMessage
                 navigationMode: app.selectedModeTitle === "NAVIGATION"; placementMode: app.navigationPlacement; navigationMessage: app.navigationMessage
@@ -564,7 +579,7 @@ ApplicationWindow {
                             text: modelData.id === "save_map" && app.mapSaveBusy ? "SAVING…" : (modelData.group === "mapping_action" ? (mappingReady ? "▶ SAVE" : "WAIT") : (canStart ? "▶ START" : "■ STOP"))
                             onClicked: {
                                 if (modelData.id === "save_map") app.saveMap()
-                                else { app.serviceAction(modelData.id, canStart ? "start" : "stop"); modeDetail.close() }
+                                else app.serviceAction(modelData.id, canStart ? "start" : "stop")
                             }
                             contentItem: Text { text: parent.text; color: parent.enabled ? app.serviceColor(modelData.state) : "#607786"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                             background: Rectangle { radius: 8; color: "#0a2335"; border.color: parent.enabled ? app.serviceColor(modelData.state) : "#405464" }

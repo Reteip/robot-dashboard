@@ -52,6 +52,18 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertNotIn("NETWORK MODES", services)
         self.assertNotIn("networkModeRequested", services)
 
+    def test_standard_start_has_immediate_touch_feedback(self):
+        main = self.source("Main.qml")
+        services = self.source("ServicesView.qml")
+        self.assertIn("property bool standardStartBusy: false", main)
+        self.assertIn("function startStandard()", main)
+        self.assertIn('notice = "Starting standard robot services…"', main)
+        self.assertIn('"Standard robot services started"', main)
+        self.assertIn("standardStartBusy: app.standardStartBusy", main)
+        self.assertIn('text: root.standardStartBusy ? "STARTING…" : "▶  START STANDARD"', services)
+        self.assertIn("scale: down ? 0.96 : 1", services)
+        self.assertIn("BusyIndicator", services)
+
     def test_mapping_and_navigation_controls_are_native(self):
         main = self.source("Main.qml")
         services = self.source("ServicesView.qml")
@@ -63,8 +75,9 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn("function sendNavigationPoint", main)
         self.assertIn('api/map.png?v=', map_view)
         self.assertIn("SET START", map_view)
-        self.assertIn("SEND GOAL", map_view)
-        self.assertIn("ADD WAYPOINT", map_view)
+        self.assertIn("PICK TARGET", map_view)
+        self.assertIn("GO TO TARGET", map_view)
+        self.assertIn("ADD STOP", map_view)
         self.assertIn("RUN ROUTE", map_view)
         self.assertIn("UNDO", map_view)
         self.assertIn("CLEAR", map_view)
@@ -72,13 +85,33 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn("function runWaypoints", main)
         self.assertIn('request("/api/navigation/waypoints"', main)
         self.assertIn('request("/api/navigation/library/save"', main)
-        self.assertIn("SAVE TARGET", map_view)
+        self.assertIn("SAVE PLACE", map_view)
         self.assertIn("SAVE ROUTE", map_view)
         self.assertIn("navigationPath", map_view)
         self.assertIn("navigationLocalPath", map_view)
         self.assertIn("robotPose", map_view)
         self.assertIn("LOCALIZED", map_view)
         self.assertIn("onReleased", map_view)
+
+    def test_navigation_popup_separates_targets_from_waypoint_routes(self):
+        main = self.source("Main.qml")
+        map_view = self.source("MapView.qml")
+        self.assertIn("Math.min(app.width - 48, 1840)", main)
+        self.assertIn('text: "2A · SINGLE TARGET"', map_view)
+        self.assertIn('text: "2B · MULTI-STOP WAYPOINT ROUTE"', map_view)
+        self.assertIn('navigationMessage = "Target selected · press GO TO TARGET"', main)
+        self.assertIn('request("/api/navigation/initial-pose"', main)
+
+    def test_mode_popup_stays_open_after_service_actions(self):
+        main = self.source("Main.qml")
+        self.assertIn(
+            'else app.serviceAction(modelData.id, canStart ? "start" : "stop")',
+            main,
+        )
+        self.assertNotIn(
+            'app.serviceAction(modelData.id, canStart ? "start" : "stop"); modeDetail.close()',
+            main,
+        )
 
     def test_status_and_digital_twin_use_live_telemetry(self):
         status = self.source("StatusView.qml")

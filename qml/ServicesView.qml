@@ -7,6 +7,7 @@ Item {
     property var services: []
     property color cyan: "#24b8ff"
     property color mint: "#57db8e"
+    property bool standardStartBusy: false
     signal openService(var service)
     signal openMode(string title, var serviceIds)
     signal serviceAction(string serviceId, string action)
@@ -52,9 +53,16 @@ Item {
                     Text { anchors.centerIn: parent; text: String(root.worst(root.coreIds)).toUpperCase(); color: root.color(root.worst(root.coreIds)); font.pixelSize: 12; font.bold: true; font.letterSpacing: 1 }
                 }
                 Text { Layout.fillWidth: true; text: "Touch a service for diagnostics · controls are live"; color: "#7195aa"; font.pixelSize: 12; elide: Text.ElideRight }
-                Button { Layout.preferredWidth: 210; Layout.preferredHeight: 46; text: "▶  START STANDARD"; onClicked: root.startStandard()
-                    contentItem: Text { text: parent.text; color: root.cyan; font.pixelSize: 12; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                    background: Rectangle { radius: 9; color: "#09243a"; border.color: root.cyan }
+                Button { id: standardStartButton; Layout.preferredWidth: 210; Layout.preferredHeight: 46; enabled: !root.standardStartBusy; text: root.standardStartBusy ? "STARTING…" : "▶  START STANDARD"; scale: down ? 0.96 : 1; onClicked: root.startStandard()
+                    Behavior on scale { NumberAnimation { duration: 70 } }
+                    contentItem: Row {
+                        spacing: 9; anchors.centerIn: parent
+                        BusyIndicator { width: 24; height: 24; running: root.standardStartBusy; visible: running; palette.highlight: root.cyan }
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: standardStartButton.text; color: root.standardStartBusy ? "#e7f7ff" : root.cyan; font.pixelSize: 12; font.bold: true }
+                    }
+                    background: Rectangle { radius: 9; color: root.standardStartBusy || standardStartButton.down ? "#087fca" : "#09243a"; border.width: root.standardStartBusy || standardStartButton.down ? 2 : 1; border.color: root.standardStartBusy ? "#b9eaff" : root.cyan
+                        SequentialAnimation on opacity { running: root.standardStartBusy; loops: Animation.Infinite; NumberAnimation { to: 0.72; duration: 420 } NumberAnimation { to: 1; duration: 420 } }
+                    }
                 }
                 Button { Layout.preferredWidth: 210; Layout.preferredHeight: 46; text: "■  STOP ROBOT STACK"; onClicked: root.stopStack()
                     contentItem: Text { text: parent.text; color: "#ff8290"; font.pixelSize: 12; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
@@ -97,8 +105,8 @@ Item {
                                     Text { text: modelData[1]; color: "#d8edf8"; font.pixelSize: 14; font.bold: true; font.letterSpacing: 1 }
                                     Text { text: modelData[4]; color: "#7899ae"; font.pixelSize: 10; width: parent.width; elide: Text.ElideRight }
                                 }
-                                Button { z: 1; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: 105; height: 38; enabled: target && !["starting", "stopping", "unavailable"].includes(target.state)
-                                    text: (modelData[1] === "MAPPING" || modelData[1] === "NAVIGATION") ? "SELECT" : (root.modeState(modelData[2]) === "stopped" ? "START" : String(root.modeState(modelData[2])).toUpperCase())
+                                Button { z: 1; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: 105; height: 38; enabled: target && !(modelData[1] === "STANDARD" && root.standardStartBusy) && !["starting", "stopping", "unavailable"].includes(target.state)
+                                    text: modelData[1] === "STANDARD" && root.standardStartBusy ? "STARTING…" : ((modelData[1] === "MAPPING" || modelData[1] === "NAVIGATION") ? "SELECT" : (root.modeState(modelData[2]) === "stopped" ? "START" : String(root.modeState(modelData[2])).toUpperCase()))
                                     onClicked: {
                                         if (modelData[1] === "STANDARD") root.startStandard()
                                         else if (modelData[1] === "MAPPING") root.openMode("MAPPING", root.mappingIds.concat(root.mappingActionIds))
