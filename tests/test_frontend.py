@@ -57,12 +57,31 @@ class NativeFrontendContractTests(unittest.TestCase):
         services = self.source("ServicesView.qml")
         self.assertIn("property bool standardStartBusy: false", main)
         self.assertIn("function startStandard()", main)
-        self.assertIn('notice = "Starting standard robot services…"', main)
-        self.assertIn('"Standard robot services started"', main)
+        self.assertIn('standardBusyAction = action === "restart"', main)
+        self.assertIn('"Standard robot services " + (action === "restart" ? "restarted" : "started")', main)
         self.assertIn("standardStartBusy: app.standardStartBusy", main)
-        self.assertIn('text: root.standardStartBusy ? "STARTING…" : "▶  START STANDARD"', services)
+        self.assertIn('"↻  RESTART STANDARD"', services)
+        self.assertIn('"▶  START STANDARD"', services)
+        self.assertIn('onClicked: root.standardActive() ? root.restartStandard() : root.startStandard()', services)
+        self.assertIn('text: "■  STOP STACK"', services)
+        self.assertIn('function standardStackAction(action)', main)
+        self.assertIn('/api/service-profiles/standard/', main)
         self.assertIn("scale: down ? 0.96 : 1", services)
         self.assertIn("BusyIndicator", services)
+
+    def test_rgb_light_controller_has_voice_aware_presets(self):
+        main = self.source("Main.qml")
+        services = self.source("ServicesView.qml")
+        lights = self.source("LightDialog.qml")
+        telemetry_source = (ROOT / "telemetry.py").read_text(encoding="utf-8")
+        self.assertIn('text: "☀  LIGHTS"', services)
+        self.assertIn('request("/api/lights"', main)
+        self.assertIn('"bright-white", "BRIGHT WHITE"', lights)
+        self.assertIn('"warm-white", "WARM WHITE"', lights)
+        self.assertIn('"flow", "BLUE FLOW"', lights)
+        self.assertIn("BRIGHTNESS", lights)
+        self.assertIn('create_publisher(ColorRGBA, "/rgb"', telemetry_source)
+        self.assertIn('voice_busy', telemetry_source)
 
     def test_mapping_and_navigation_controls_are_native(self):
         main = self.source("Main.qml")
@@ -130,7 +149,7 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn("MapView 1.0 MapView.qml", qmldir)
         for component in (
             "ConsolePanel", "DigitalTwin", "EyesFace", "HistoryChart",
-            "MapView", "Metric", "ServiceRow", "ServicesView", "StatusView",
+            "LightDialog", "MapView", "Metric", "ServiceRow", "ServicesView", "StatusView", "TrackingView",
         ):
             self.assertTrue((QML / f"{component}.qml").is_file(), component)
         for asset in (
@@ -149,10 +168,13 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn("eyes.shaderTime - eyes.lastInteractionAt <= 80", eyes)
         self.assertIn('if (voiceState === "listening")', eyes)
 
-    def test_snoring_is_bounded_and_requires_stationary_inactivity(self):
+    def test_snoring_is_bounded_and_requires_playful_interaction(self):
         eyes = self.source("ShaderEyes.qml")
-        self.assertIn("shaderTime - lastInteractionAt < 120", eyes)
-        self.assertIn("property real lastInteractionAt: 0", eyes)
+        self.assertIn("property bool snoreArmed: false", eyes)
+        self.assertIn("shaderTime - snoreIdleAt < 120", eyes)
+        self.assertIn("function armSnore()", eyes)
+        self.assertGreaterEqual(eyes.count("armSnore()"), 9)
+        self.assertIn("running: eyes.snoreArmed", eyes)
         self.assertIn("Math.abs(linearSpeed) > .015", eyes)
         self.assertIn("navigationActive", eyes)
         self.assertIn("snoredSinceInteraction", eyes)
@@ -161,6 +183,17 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn("powerPressed = true", eyes)
         self.assertIn('post("/api/face/wake")', eyes)
         self.assertIn('post("/api/face/wake-motion")', eyes)
+
+    def test_tracking_view_never_changes_the_open_page(self):
+        main = self.source("Main.qml")
+        status = self.source("StatusView.qml")
+        tracking = self.source("TrackingView.qml")
+        kiosk = (ROOT / "qml-kiosk.sh").read_text(encoding="utf-8")
+        self.assertIn("TrackingView", status)
+        self.assertIn("visible: root.trackingActive()", status)
+        self.assertIn("api/tracking.jpg?v=", tracking)
+        self.assertNotIn("tracking", main.lower())
+        self.assertNotIn("xset s off -dpms", kiosk)
 
 
 if __name__ == "__main__":

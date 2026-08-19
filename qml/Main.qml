@@ -28,6 +28,9 @@ ApplicationWindow {
     property bool eyesButtonPressed: false
     property bool statusButtonPressed: false
     property bool standardStartBusy: false
+    property string standardBusyAction: ""
+    property string lightPreset: "auto"
+    property int lightBrightness: 100
     property bool mapSaveBusy: false
     property bool mapSaveSucceeded: false
     property string mapSaveMessage: ""
@@ -80,7 +83,8 @@ ApplicationWindow {
         // result instead of showing a false timeout while Stop is succeeding.
         var navigationRequest = method === "POST" && path.indexOf("/api/navigation/") === 0
         var serviceActionRequest = method === "POST" && (path.indexOf("/api/services/") === 0 || path === "/api/map/save")
-        xhr.timeout = navigationRequest ? 25000 : serviceActionRequest ? 15000 : 4000
+        var stackActionRequest = method === "POST" && (path.indexOf("/api/service-profiles/") === 0 || path.indexOf("/api/service-stack/") === 0)
+        xhr.timeout = stackActionRequest ? 120000 : navigationRequest ? 25000 : serviceActionRequest ? 15000 : 4000
         if (body !== undefined) xhr.setRequestHeader("Content-Type", "application/json")
         xhr.send(body === undefined ? null : JSON.stringify(body))
     }
@@ -108,6 +112,9 @@ ApplicationWindow {
             if (error) { notice = "Dashboard API unavailable · " + error; return }
             status = data || ({})
             telemetry = status.telemetry || ({})
+            var light = telemetry.light || ({})
+            lightPreset = String(light.preset || lightPreset)
+            lightBrightness = Number(light.brightness || lightBrightness)
             var navigation = telemetry.navigation || ({})
             if (selectedModeTitle === "NAVIGATION" && navigation.available) {
                 var detail = navigation.label || "NAVIGATION"
@@ -177,13 +184,31 @@ ApplicationWindow {
         })
     }
     function startStandard() {
+        standardStackAction("start")
+    }
+    function standardStackAction(action) {
         if (standardStartBusy) return
         standardStartBusy = true
-        notice = "Starting standard robot services…"
-        request("/api/service-profiles/standard/start", "POST", {}, function(_, error) {
+        standardBusyAction = action === "restart" ? "Restarting" : action === "stop" ? "Stopping" : "Starting"
+        notice = standardBusyAction + " standard robot services…"
+        var path = action === "stop" ? "/api/service-stack/stop" : "/api/service-profiles/standard/" + action
+        var body = action === "stop" ? {confirm:true} : {}
+        request(path, "POST", body, function(_, error) {
             standardStartBusy = false
-            notice = error ? ("Standard startup failed · " + error) : "Standard robot services started"
+            standardBusyAction = ""
+            notice = error ? ("Standard " + action + " failed · " + error) : (action === "stop" ? "Robot stack stopped" : "Standard robot services " + (action === "restart" ? "restarted" : "started"))
             refreshServices()
+        })
+    }
+    function setLightPreset(preset, brightness) {
+        lightPreset = preset
+        lightBrightness = brightness
+        request("/api/lights", "POST", {preset:preset, brightness:brightness}, function(data, error) {
+            if (error) { notice = "Light control failed · " + error; return }
+            lightPreset = String((data || {}).preset || preset)
+            lightBrightness = Number((data || {}).brightness || brightness)
+            lightDialog.message = "Active · " + String((data || {}).label || preset) + " · " + lightBrightness + "%"
+            notice = "RGB strip · " + String((data || {}).label || preset)
         })
     }
     function saveMap() {
@@ -503,12 +528,21 @@ ApplicationWindow {
         ServicesView {
             services: app.services; cyan: app.cyan; mint: app.mint
             standardStartBusy: app.standardStartBusy
+            standardBusyAction: app.standardBusyAction
             onOpenService: app.openService(service)
             onOpenMode: app.openMode(title, serviceIds)
             onServiceAction: app.serviceAction(serviceId, action)
             onStartStandard: app.startStandard()
-            onStopStack: app.request("/api/service-stack/stop", "POST", {confirm:true}, function(){ app.refreshServices() })
+            onRestartStandard: app.standardStackAction("restart")
+            onStopStack: app.standardStackAction("stop")
+            onOpenLights: { lightDialog.selectedPreset = app.lightPreset; lightDialog.brightness = app.lightBrightness; lightDialog.open() }
         }
+    }
+    LightDialog {
+        id: lightDialog
+        selectedPreset: app.lightPreset
+        brightness: app.lightBrightness
+        onApplyPreset: app.setLightPreset(preset, brightness)
     }
     footer: Rectangle {
         id: nav; visible: app.activePage !== 0

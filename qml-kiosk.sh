@@ -9,9 +9,6 @@ export QT_SELECT="${QT_SELECT:-qt5}"
 # desktop, so the local 7-inch panel and the remote VNC view show the same
 # kiosk.  This dashboard intentionally keeps its QML scene lightweight.
 export QT_QUICK_BACKEND="${QT_QUICK_BACKEND:-software}"
-# The touchscreen is the robot's primary console.  Keep its X11 output awake
-# while a kiosk is active so a normal idle timeout cannot leave a black panel.
-if command -v xset >/dev/null 2>&1; then
-    xset s off -dpms || true
-fi
+# Keep the user's normal X11/DPMS standby policy. The telemetry service resets
+# it only while robot work is active and never changes the visible QML page.
 exec /usr/bin/qmlscene "${dashboard_dir}/qml/Main.qml"

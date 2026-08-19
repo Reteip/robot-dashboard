@@ -26,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 STARTED = time.monotonic()
-DASHBOARD_VERSION = "dashboard-1.5.9"
+DASHBOARD_VERSION = "dashboard-1.6.0"
 SERVICE_MANAGER_HOST = "127.0.0.1"
 SERVICE_MANAGER_PORT = 8766
 SERVICE_MANAGER_TOKEN = Path.home() / ".local/state/m3pro/services/service-token"
@@ -37,9 +37,13 @@ RAW_RETENTION_SECONDS = 30 * 24 * 60 * 60
 SUMMARY_RETENTION_SECONDS = 3 * 365 * 24 * 60 * 60
 HISTORY_DATABASE = Path(os.environ.get("M3_DASHBOARD_DB", ROOT / "data" / "telemetry.sqlite3"))
 MAP_IMAGE = Path(os.environ.get("M3_MAP_IMAGE", "/tmp/m3-dashboard-map.png"))
+TRACKING_IMAGE = Path(os.environ.get("M3_TRACKING_IMAGE", "/tmp/m3-dashboard-tracking.jpg"))
 TELEMETRY_CACHE = Path(os.environ.get("M3_TELEMETRY_CACHE", "/tmp/m3-dashboard-telemetry.json"))
 DASHBOARD_TTS_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_TTS_REQUEST_DIR", "/tmp/m3-dashboard-tts-requests"))
 DASHBOARD_MOTION_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_MOTION_REQUEST_DIR", "/tmp/m3-dashboard-motion-requests"))
+DASHBOARD_LIGHT_STATE = Path(os.environ.get(
+    "M3_DASHBOARD_LIGHT_STATE", Path.home() / ".local/state/m3pro/dashboard-light.json"
+))
 CHILD_IDENTITY_STATE = Path(os.environ.get("M3_CHILD_IDENTITY_STATE", "/tmp/m3-child-identity.json"))
 MAP_OUTPUT = Path(os.environ.get("M3_MAP_OUTPUT", Path.home() / "map/latest"))
 NAVIGATION_LIBRARY = Path(os.environ.get(
@@ -61,6 +65,20 @@ PINCH_STREAK = 0
 PINCH_STREAK_TIME = 0.0
 TALK_MOTION_LOCK = threading.Lock()
 TALK_MOTION_LAST_TIME = 0.0
+LIGHT_PRESETS = {
+    "auto": {"label": "Voice reactive", "rgb": [0, 0, 0], "alpha": 255},
+    "off": {"label": "Off", "rgb": [0, 0, 0], "alpha": 255},
+    "bright-white": {"label": "Bright white", "rgb": [255, 255, 255], "alpha": 255},
+    "warm-white": {"label": "Warm white", "rgb": [255, 190, 115], "alpha": 255},
+    "reading": {"label": "Reading", "rgb": [255, 225, 175], "alpha": 255},
+    "amber": {"label": "Amber", "rgb": [255, 95, 8], "alpha": 255},
+    "red": {"label": "Red", "rgb": [255, 0, 0], "alpha": 255},
+    "green": {"label": "Green", "rgb": [0, 255, 45], "alpha": 255},
+    "cyan": {"label": "Cyan", "rgb": [0, 190, 255], "alpha": 255},
+    "blue": {"label": "Blue", "rgb": [20, 50, 255], "alpha": 255},
+    # Firmware effect 1 is the known flowing-strip animation.
+    "flow": {"label": "Blue flow", "rgb": [0, 64, 255], "alpha": 101},
+}
 PINCH_REACTIONS_GENTLE = (
     "Hé, dat is niet fijn!",
     "Zou ik dat ook bij jou doen?",
@@ -587,6 +605,59 @@ def queue_dashboard_motion(action: str, wait_for_speaking: bool = False) -> dict
     except OSError as error:
         raise RuntimeError(f"Motion reaction unavailable: {error}") from error
     return {"ok": True, "queued": True, "action": action}
+
+
+def set_dashboard_light(preset: str, brightness: int = 100) -> dict[str, object]:
+    """Persist one validated RGB-strip selection for the ROS collector."""
+    preset = str(preset).strip().lower()
+    if preset not in LIGHT_PRESETS:
+        raise ValueError("Unknown light preset")
+    brightness = max(5, min(100, int(brightness)))
+    if preset in {"auto", "off"}:
+        brightness = 100
+    selection = {
+        "preset": preset,
+        "label": LIGHT_PRESETS[preset]["label"],
+        "brightness": brightness,
+        "updated": round(time.time(), 3),
+    }
+    try:
+        DASHBOARD_LIGHT_STATE.parent.mkdir(parents=True, exist_ok=True)
+        temporary = DASHBOARD_LIGHT_STATE.with_suffix(".tmp")
+        temporary.write_text(json.dumps(selection), encoding="utf-8")
+        os.replace(temporary, DASHBOARD_LIGHT_STATE)
+    except OSError as error:
+        raise RuntimeError(f"Light control unavailable: {error}") from error
+    return {"ok": True, **selection}
+
+
+def restart_standard_profile() -> dict[str, object]:
+    """Stop the managed robot stack, then bring the Standard profile back."""
+    results = {}
+    for name, path, body in (
+        ("stop", "/v1/stack/stop", b'{"confirm":true}'),
+        ("start", "/v1/profiles/standard/start", b"{}"),
+    ):
+        connection = HTTPConnection(SERVICE_MANAGER_HOST, SERVICE_MANAGER_PORT, timeout=90)
+        try:
+            connection.request("POST", path, body=body, headers={
+                "Content-Type": "application/json",
+                "X-M3-Service-Token": read_text(str(SERVICE_MANAGER_TOKEN)),
+            })
+            response = connection.getresponse()
+            payload = response.read()
+            if not 200 <= response.status < 300:
+                try:
+                    detail = json.loads(payload).get("error", "service manager rejected request")
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    detail = "service manager rejected request"
+                raise RuntimeError(f"Standard {name} failed: {detail}")
+            results[name] = json.loads(payload or b"{}")
+        except OSError as error:
+            raise RuntimeError(f"Standard {name} failed: service manager unavailable") from error
+        finally:
+            connection.close()
+    return {"ok": True, "profile": "standard", **results}
 
 
 def queue_angry_wiggle() -> dict[str, object]:
@@ -1643,6 +1714,23 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        if route == "/api/tracking.jpg":
+            tracking = robot_telemetry().get("tracking", {})
+            if not isinstance(tracking, dict) or not tracking.get("fresh"):
+                self.send_error(404, "No fresh tracking image")
+                return
+            try:
+                payload = TRACKING_IMAGE.read_bytes()
+            except OSError:
+                self.send_error(404, "No tracking image")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if route == "/api/services" or (route.startswith("/api/services/") and route.endswith("/logs")):
             manager_path = "/v1/services" + route.removeprefix("/api/services")
             self.proxy_service_manager("GET", manager_path)
@@ -1749,6 +1837,46 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin", "")
         if origin and not re.fullmatch(r"http://(?:127\.0\.0\.1|localhost)(?::\d+)?", origin):
             self.send_error(403, "Cross-origin control request rejected")
+            return
+        if route == "/api/lights":
+            if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+                self.send_error(415, "Light control requires application/json")
+                return
+            try:
+                length = min(int(self.headers.get("Content-Length", "0")), 4096)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                payload = json.dumps(set_dashboard_light(
+                    body.get("preset", "auto"), body.get("brightness", 100)
+                )).encode("utf-8")
+                status_code = 200
+            except (RuntimeError, ValueError, TypeError, json.JSONDecodeError) as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 409
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route == "/api/service-profiles/standard/restart":
+            if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+                self.send_error(415, "Service controls require application/json")
+                return
+            try:
+                length = min(int(self.headers.get("Content-Length", "0")), 4096)
+                self.rfile.read(length)
+                payload = json.dumps(restart_standard_profile()).encode("utf-8")
+                status_code = 200
+            except RuntimeError as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 409
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
             return
         if route == "/api/voice/wake":
             if not self.headers.get("Content-Type", "").lower().startswith("application/json"):

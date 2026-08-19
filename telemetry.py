@@ -8,7 +8,9 @@ import math
 import os
 import re
 import struct
+import subprocess
 import tempfile
+import threading
 import time
 import zlib
 from collections import deque
@@ -23,15 +25,28 @@ from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rcl_interfaces.msg import Log
-from sensor_msgs.msg import JointState
-from std_msgs.msg import Float32, String
+from sensor_msgs.msg import CompressedImage, JointState
+from std_msgs.msg import Bool, ColorRGBA, Float32, String
 from tf2_ros import Buffer, TransformException, TransformListener
 
 
 CACHE = Path(os.environ.get("M3_TELEMETRY_CACHE", "/tmp/m3-dashboard-telemetry.json"))
 MAP_IMAGE = Path(os.environ.get("M3_MAP_IMAGE", "/tmp/m3-dashboard-map.png"))
+TRACKING_IMAGE = Path(os.environ.get("M3_TRACKING_IMAGE", "/tmp/m3-dashboard-tracking.jpg"))
 DASHBOARD_TTS_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_TTS_REQUEST_DIR", "/tmp/m3-dashboard-tts-requests"))
 DASHBOARD_MOTION_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_MOTION_REQUEST_DIR", "/tmp/m3-dashboard-motion-requests"))
+DASHBOARD_LIGHT_STATE = Path(os.environ.get(
+    "M3_DASHBOARD_LIGHT_STATE", Path.home() / ".local/state/m3pro/dashboard-light.json"
+))
+LIGHT_PRESETS = {
+    "auto": ([0, 0, 0], 255), "off": ([0, 0, 0], 255),
+    "bright-white": ([255, 255, 255], 255),
+    "warm-white": ([255, 190, 115], 255),
+    "reading": ([255, 225, 175], 255), "amber": ([255, 95, 8], 255),
+    "red": ([255, 0, 0], 255), "green": ([0, 255, 45], 255),
+    "cyan": ([0, 190, 255], 255), "blue": ([20, 50, 255], 255),
+    "flow": ([0, 64, 255], 101),
+}
 
 # Each phase is (linear_x m/s, angular_z rad/s, seconds). The red lunge travels
 # 0.08 * 0.625 = 0.05 m forward, pauses, and returns the same nominal distance.
@@ -155,6 +170,151 @@ BATTERY_CURVE_3S_M3PRO = (
 )
 
 
+def jpeg_dimensions(payload: bytes) -> tuple[int, int]:
+    """Read JPEG dimensions without adding an image-decoding dependency."""
+    if len(payload) < 4 or payload[:2] != b"\xff\xd8":
+        raise ValueError("not a JPEG image")
+    offset = 2
+    sof_markers = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                   0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+    while offset + 8 <= len(payload):
+        if payload[offset] != 0xFF:
+            offset += 1
+            continue
+        marker = payload[offset + 1]
+        offset += 2
+        if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+            continue
+        length = int.from_bytes(payload[offset:offset + 2], "big")
+        if length < 2 or offset + length > len(payload):
+            break
+        if marker in sof_markers:
+            height = int.from_bytes(payload[offset + 3:offset + 5], "big")
+            width = int.from_bytes(payload[offset + 5:offset + 7], "big")
+            if width > 0 and height > 0:
+                return width, height
+        offset += length
+    raise ValueError("JPEG dimensions unavailable")
+
+
+class DisplayWakeController:
+    """Wake X11/DPMS for robot work and observe the desktop standby state."""
+
+    def __init__(self, logger, interval: float = 15.0, probe_interval: float = 5.0) -> None:
+        self.logger = logger
+        self.interval = interval
+        self.probe_interval = probe_interval
+        self.last_wake = 0.0
+        self.last_probe = 0.0
+        self.wake_in_flight = False
+        self.probe_in_flight = False
+        self.standby = False
+        self.idle_timeout_seconds = 480
+        self.timeout_checked = False
+        self.lock = threading.Lock()
+        self.failure_reported = False
+        self.probe_failure_reported = False
+
+    def update(self, active: bool) -> None:
+        now = time.monotonic()
+        with self.lock:
+            if active:
+                # Robot activity always wakes both the panel and its companion
+                # light, irrespective of how long the desktop has been idle.
+                self.standby = False
+                if self.wake_in_flight or now - self.last_wake < self.interval:
+                    return
+                self.last_wake = now
+                self.wake_in_flight = True
+                threading.Thread(
+                    target=self._wake, name="dashboard-display-wake", daemon=True).start()
+                return
+            if self.probe_in_flight or now - self.last_probe < self.probe_interval:
+                return
+            self.last_probe = now
+            self.probe_in_flight = True
+        threading.Thread(
+            target=self._probe_standby, name="dashboard-display-probe", daemon=True).start()
+
+    def is_standby(self) -> bool:
+        with self.lock:
+            return self.standby
+
+    @staticmethod
+    def _environment() -> dict[str, str]:
+        environment = dict(os.environ)
+        environment.setdefault("DISPLAY", ":0")
+        environment.setdefault("XAUTHORITY", f"/run/user/{os.getuid()}/gdm/Xauthority")
+        return environment
+
+    def _wake(self) -> None:
+        environment = self._environment()
+        try:
+            for command in (["xset", "s", "reset"], ["xset", "dpms", "force", "on"]):
+                result = subprocess.run(
+                    command, env=environment, capture_output=True, text=True,
+                    timeout=2, check=False,
+                )
+                if result.returncode:
+                    raise RuntimeError((result.stderr or result.stdout or "xset failed").strip())
+            self.failure_reported = False
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            if not self.failure_reported:
+                self.logger.warning(
+                    f"Could not wake dashboard display; robot work continues headlessly: {error}")
+                self.failure_reported = True
+        finally:
+            with self.lock:
+                self.wake_in_flight = False
+
+    def _probe_standby(self) -> None:
+        """Read actual GNOME idle time and DPMS state without blocking ROS."""
+        environment = self._environment()
+        try:
+            if not self.timeout_checked:
+                result = subprocess.run(
+                    ["gsettings", "get", "org.gnome.desktop.session", "idle-delay"],
+                    env=environment, capture_output=True, text=True, timeout=2, check=False,
+                )
+                timeout_match = re.search(r"uint\d+\s+(\d+)", result.stdout) if result.returncode == 0 else None
+                if timeout_match and int(timeout_match.group(1)) > 0:
+                    self.idle_timeout_seconds = int(timeout_match.group(1))
+                self.timeout_checked = True
+
+            idle_result = subprocess.run(
+                [
+                    "gdbus", "call", "--session",
+                    "--dest", "org.gnome.Mutter.IdleMonitor",
+                    "--object-path", "/org/gnome/Mutter/IdleMonitor/Core",
+                    "--method", "org.gnome.Mutter.IdleMonitor.GetIdletime",
+                ],
+                env=environment, capture_output=True, text=True, timeout=2, check=False,
+            )
+            idle_match = re.search(r"uint\d+\s+(\d+)", idle_result.stdout) if idle_result.returncode == 0 else None
+
+            dpms_result = subprocess.run(
+                ["xset", "q"], env=environment, capture_output=True, text=True,
+                timeout=2, check=False,
+            )
+            monitor_off = dpms_result.returncode == 0 and "Monitor is Off" in dpms_result.stdout
+            if idle_match is None and dpms_result.returncode != 0:
+                raise RuntimeError("GNOME idle monitor and X11 DPMS state are unavailable")
+
+            idle_seconds = int(idle_match.group(1)) / 1000.0 if idle_match else 0.0
+            standby = monitor_off or (
+                self.idle_timeout_seconds > 0 and idle_seconds >= self.idle_timeout_seconds)
+            with self.lock:
+                self.standby = standby
+            self.probe_failure_reported = False
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            if not self.probe_failure_reported:
+                self.logger.warning(f"Could not determine dashboard display standby state: {error}")
+                self.probe_failure_reported = True
+        finally:
+            with self.lock:
+                self.probe_in_flight = False
+
+
 def battery_percent(voltage: float) -> int:
     """Estimate a calibrated M3 Pro 3S pack state from pack voltage."""
     curve = BATTERY_CURVE_3S_M3PRO
@@ -195,7 +355,7 @@ class TelemetryNode(Node):
     def __init__(self) -> None:
         super().__init__("m3_dashboard_telemetry")
         self.data: dict[str, object] = {
-            "collector_version": 10,
+            "collector_version": 12,
             "updated": 0,
             "joints": {"available": False, "values": []},
             "end_effector": {"available": False, "frame": "arm5"},
@@ -206,6 +366,15 @@ class TelemetryNode(Node):
             },
             "battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
             "map": {"available": False, "sequence": 0},
+            "tracking": {
+                "active": False, "available": False, "fresh": False,
+                "sequence": 0, "received": 0, "width": 0, "height": 0,
+            },
+            "display_activity": {"active": False, "kind": "idle", "sequence": 0, "started": 0},
+            "light": {
+                "available": True, "preset": "auto", "label": "Voice reactive",
+                "brightness": 100, "manual": False, "standby": False,
+            },
             "map_pose": {"available": False},
             "navigation": {
                 "available": False, "state": "idle", "label": "IDLE",
@@ -230,6 +399,11 @@ class TelemetryNode(Node):
         self.followup_context = ""
         self.followup_armed_at = 0.0
         self.followup_seen_speaking = False
+        self.light_state_mtime = -1.0
+        self.light_last_publish = -1.0
+        self.light_auto_reset_pending = False
+        self.light_standby = False
+        self.display_wake = DisplayWakeController(self.get_logger())
         self.tf_buffer = Buffer(cache_time=Duration(seconds=5))
         self.tf_listener = TransformListener(self.tf_buffer, self)
         self.create_subscription(JointState, "/arm_status/arm_joint", self.on_joints, 10)
@@ -258,11 +432,26 @@ class TelemetryNode(Node):
         self.create_subscription(String, "/voice_state", self.on_voice_state, 10)
         self.create_subscription(String, "/robot_mood", self.on_mood, 10)
         self.create_subscription(Log, "/rosout", self.on_rosout, 50)
+        tracking_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST, depth=1,
+            reliability=ReliabilityPolicy.BEST_EFFORT,
+        )
+        tracking_state_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST, depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.create_subscription(
+            CompressedImage, "/tracking/image_annotated/compressed",
+            self.on_tracking_image, tracking_qos)
+        self.create_subscription(Bool, "/tracking/active", self.on_tracking_active, tracking_state_qos)
         self.dashboard_tts_pub = self.create_publisher(String, "/tts", 10)
         self.dashboard_followup_pub = self.create_publisher(String, "/dashboard_followup", 10)
         self.dashboard_motion_pub = self.create_publisher(Twist, "/cmd_vel", 10)
+        self.dashboard_light_pub = self.create_publisher(ColorRGBA, "/rgb", 10)
         self.create_timer(0.1, self.forward_dashboard_tts)
         self.create_timer(0.05, self.update_angry_wiggle)
+        self.create_timer(0.25, self.update_dashboard_light)
         self.create_timer(0.25, self.update_transform)
         # A short cache interval lets the display react promptly without coupling
         # its animation frame rate to ROS callback timing.
@@ -295,6 +484,77 @@ class TelemetryNode(Node):
                 request_path.unlink(missing_ok=True)
             except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
                 self.get_logger().warning(f"Could not forward dashboard TTS request: {error}")
+
+    def publish_dashboard_light(self, rgb: list[int], alpha: int, brightness: int) -> None:
+        scale = max(5, min(100, brightness)) / 100.0
+        message = ColorRGBA()
+        message.r = float(rgb[0] * scale)
+        message.g = float(rgb[1] * scale)
+        message.b = float(rgb[2] * scale)
+        message.a = float(alpha)
+        self.dashboard_light_pub.publish(message)
+        self.light_last_publish = time.monotonic()
+
+    def update_dashboard_light(self) -> None:
+        """Apply presets, turning the strip off while the display is asleep."""
+        try:
+            modified = DASHBOARD_LIGHT_STATE.stat().st_mtime
+            if modified != self.light_state_mtime:
+                selection = json.loads(DASHBOARD_LIGHT_STATE.read_text(encoding="utf-8"))
+                preset = str(selection.get("preset", "auto"))
+                if preset not in LIGHT_PRESETS:
+                    raise ValueError("unknown preset")
+                brightness = max(5, min(100, int(selection.get("brightness", 100))))
+                self.data["light"] = {
+                    "available": True, "preset": preset,
+                    "label": str(selection.get("label", preset)),
+                    "brightness": brightness, "manual": preset != "auto",
+                    "standby": bool(getattr(self, "light_standby", False)),
+                }
+                self.light_state_mtime = modified
+                self.light_last_publish = -1.0
+                self.light_auto_reset_pending = preset == "auto"
+                self.touch()
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as error:
+            self.get_logger().warning(f"Could not read dashboard light state: {error}")
+
+        light = self.data.get("light", {})
+        if not isinstance(light, dict):
+            return
+        display_activity = self.data.get("display_activity", {})
+        robot_active = isinstance(display_activity, dict) and bool(display_activity.get("active"))
+        display_wake = getattr(self, "display_wake", None)
+        standby = bool(display_wake and display_wake.is_standby() and not robot_active)
+        previous_standby = bool(getattr(self, "light_standby", False))
+        light["standby"] = standby
+        if standby != previous_standby:
+            self.light_standby = standby
+            self.light_last_publish = -1.0
+            if not standby and str(light.get("preset", "auto")) == "auto":
+                self.light_auto_reset_pending = True
+            self.touch()
+        if standby:
+            if time.monotonic() - self.light_last_publish >= 2.0:
+                self.publish_dashboard_light([0, 0, 0], 255, 100)
+            return
+
+        speech = self.data.get("speech", {})
+        voice_busy = isinstance(speech, dict) and speech.get("state") in {"listening", "processing", "speaking"}
+        if voice_busy:
+            return
+        preset = str(light.get("preset", "auto"))
+        if preset == "auto":
+            if self.light_auto_reset_pending:
+                # Release a firmware effect and return the voice-idle strip to off.
+                self.publish_dashboard_light([0, 0, 0], 100, 100)
+                self.publish_dashboard_light([0, 0, 0], 255, 100)
+                self.light_auto_reset_pending = False
+            return
+        if time.monotonic() - self.light_last_publish >= 2.0:
+            rgb, alpha = LIGHT_PRESETS[preset]
+            self.publish_dashboard_light(rgb, alpha, int(light.get("brightness", 100)))
 
     def publish_wiggle_velocity(self, angular_z: float, linear_x: float = 0.0) -> None:
         command = Twist()
@@ -509,6 +769,35 @@ class TelemetryNode(Node):
                     message.info.origin.orientation.z, message.info.origin.orientation.w,
                 )[2]), 6),
             ],
+        }
+        self.touch()
+
+    def on_tracking_active(self, message: Bool) -> None:
+        tracking = dict(self.data.get("tracking", {}))
+        tracking["active"] = bool(message.data)
+        if not message.data:
+            tracking["fresh"] = False
+        self.data["tracking"] = tracking
+        self.touch()
+
+    def on_tracking_image(self, message: CompressedImage) -> None:
+        payload = bytes(message.data)
+        try:
+            width, height = jpeg_dimensions(payload)
+            descriptor, temporary = tempfile.mkstemp(
+                prefix="m3-tracking-", suffix=".jpg", dir=str(TRACKING_IMAGE.parent))
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(payload)
+            os.replace(temporary, TRACKING_IMAGE)
+        except (OSError, ValueError) as error:
+            self.get_logger().warning(f"Could not cache annotated tracking frame: {error}")
+            return
+        previous = self.data.get("tracking", {})
+        sequence = int(previous.get("sequence", 0)) + 1 if isinstance(previous, dict) else 1
+        self.data["tracking"] = {
+            **(previous if isinstance(previous, dict) else {}),
+            "available": True, "fresh": True, "sequence": sequence,
+            "received": round(time.time(), 3), "width": width, "height": height,
         }
         self.touch()
 
@@ -801,6 +1090,24 @@ class TelemetryNode(Node):
                 speech["speaking"] = time.time() < float(speech.get("speaking_until", 0))
         self.refresh_activity()
         self.refresh_navigation()
+        now = time.time()
+        tracking = dict(self.data.get("tracking", {}))
+        tracking["fresh"] = bool(
+            tracking.get("active") and tracking.get("received") and
+            now - float(tracking.get("received", 0)) <= 1.5
+        )
+        tracking["available"] = bool(tracking.get("fresh") and TRACKING_IMAGE.is_file())
+        self.data["tracking"] = tracking
+        activity = self._display_activity(now)
+        previous_display = self.data.get("display_activity", {})
+        changed = bool(activity["active"]) != bool(previous_display.get("active")) or (
+            activity["active"] and activity["kind"] != previous_display.get("kind"))
+        self.data["display_activity"] = {
+            **activity,
+            "sequence": int(previous_display.get("sequence", 0)) + (1 if changed else 0),
+            "started": now if changed and activity["active"] else previous_display.get("started", 0),
+        }
+        self.display_wake.update(bool(activity["active"]))
         self.data["collector_alive"] = time.time()
         try:
             descriptor, temporary = tempfile.mkstemp(prefix="m3-telemetry-", dir="/tmp")
@@ -809,6 +1116,36 @@ class TelemetryNode(Node):
             os.replace(temporary, CACHE)
         except OSError as error:
             self.get_logger().warning(f"Could not write telemetry cache: {error}")
+
+    def _display_activity(self, now: float) -> dict[str, object]:
+        tracking = self.data.get("tracking", {})
+        if isinstance(tracking, dict) and tracking.get("active"):
+            return {"active": True, "kind": "tracking"}
+        navigation = self.data.get("navigation", {})
+        if isinstance(navigation, dict) and navigation.get("state") in {"navigating", "running", "active"}:
+            return {"active": True, "kind": "navigation"}
+        speech = self.data.get("speech", {})
+        if isinstance(speech, dict) and (
+                speech.get("state") in {"listening", "processing", "speaking"} or speech.get("speaking")):
+            return {"active": True, "kind": "voice"}
+        command = self.data.get("command", {})
+        motion = self.data.get("motion", {})
+        if ((isinstance(command, dict) and command.get("active")) or
+                (isinstance(motion, dict) and (
+                    abs(float(motion.get("linear_mps", 0))) > 0.02 or
+                    abs(float(motion.get("angular_dps", 0))) > 2.0))):
+            return {"active": True, "kind": "motion"}
+        activity = self.data.get("activity", {})
+        if isinstance(activity, dict) and activity.get("state") not in {None, "", "idle", "ready"}:
+            return {"active": True, "kind": str(activity.get("state"))}
+        events = self.data.get("events", {})
+        values = events.get("values", []) if isinstance(events, dict) else []
+        if values:
+            latest = values[-1]
+            if (latest.get("level") in {"error", "fatal"} and
+                    now - float(latest.get("timestamp", 0)) <= 15):
+                return {"active": True, "kind": "error"}
+        return {"active": False, "kind": "idle"}
 
 
 def main() -> None:

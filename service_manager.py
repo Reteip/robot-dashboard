@@ -217,9 +217,9 @@ def service_catalog() -> dict[str, ServiceDefinition]:
         # multi_brains_pre entry point.  The latter is the robot's normal API
         # process and does not guarantee a discoverable ROS node, so its
         # long-lived process is the reliable health signal.
-        ServiceDefinition("mcp", "MCP Robot API", "intelligence", "Robot tool and command interface", ROS_PREFIX + "exec ros2 launch m3pro_bringup mcp_service.launch.py mcp:=true arm_util:=false waste:=false", r"mcp_service\.launch\.py($| mcp:=true arm_util:=false)|multi_brains_pre\.mcp_service", (), ("base",), motion_critical=True, detail={"implementation": "m3pro launch or multi_brains API"}),
+        ServiceDefinition("mcp", "MCP Robot API", "intelligence", "Robot tool and command interface", ROS_PREFIX + "exec ros2 launch m3pro_bringup mcp_service.launch.py mcp:=true arm_util:=false waste:=false", r"mcp_service\.launch\.py($| mcp:=true arm_util:=false)|multi_brains_pre(?:\.mcp_service|/lib/multi_brains_pre/mcp_service)", (), ("base",), motion_critical=True, detail={"implementation": "m3pro launch or multi_brains API"}),
         ServiceDefinition("vision", "Vision Services", "intelligence", "Object tracking, point clouds and waste recognition", dependencies=("base",), children=("tracker", "pcl_segment", "waste_detect")),
-        ServiceDefinition("tracker", "Object Tracker", "intelligence_child", "Camera object tracking service", ROS_PREFIX + "exec ros2 launch m3pro_bringup arm_util.launch.py tracker:=true pcl:=false kinematics:=false common:=false", "arm_util.launch.py.*tracker:=true.*pcl:=false", ("/super_tracker",), ("base",)),
+        ServiceDefinition("tracker", "Object Tracker", "intelligence_child", "Camera object tracking service", ROS_PREFIX + "exec ros2 launch m3pro_bringup arm_util.launch.py tracker:=true pcl:=false kinematics:=false common:=false display_windows:=false display_windows_only_track:=false", "arm_util.launch.py.*tracker:=true.*pcl:=false", ("/super_tracker",), ("base",)),
         ServiceDefinition("pcl_segment", "Point Cloud Segmentation", "intelligence_child", "Depth point-cloud segmentation service", ROS_PREFIX + "exec ros2 launch m3pro_bringup arm_util.launch.py tracker:=false pcl:=true kinematics:=false common:=false", "arm_util.launch.py.*tracker:=false.*pcl:=true", ("/pcl_segment",), ("base",)),
         ServiceDefinition("waste_detect", "Waste Detection", "intelligence_child", "Waste object recognition service", ROS_PREFIX + "exec ros2 launch m3pro_bringup mcp_service.launch.py mcp:=false arm_util:=false waste:=true tracker:=false pcl:=false kinematics:=false common:=false", "mcp_service.launch.py.*mcp:=false.*waste:=true", ("/waste_detect",), ("base",)),
         ServiceDefinition("arm_intelligence", "Arm Intelligence", "intelligence", "Inverse/forward kinematics and common services", dependencies=("arm",), motion_critical=True, children=("kinematics", "common_service")),
@@ -593,14 +593,12 @@ class ServiceManager:
                     os.killpg(pid, signal.SIGTERM)
                     deadline = time.monotonic() + 5
                     while time.monotonic() < deadline:
-                        # os.kill(pid, 0) succeeds for a short-lived zombie.
-                        # A manager-owned Popen gives us the actual exit state
-                        # immediately, so touchscreen controls do not wait the
-                        # full graceful-stop timeout.
-                        if process is not None and process.poll() is not None:
-                            break
+                        # ROS launch can exit before all of its children.  Wait
+                        # for the complete process group, not just the leader,
+                        # otherwise an orphaned controller can survive a
+                        # dashboard restart and compete with its replacement.
                         try:
-                            os.kill(pid, 0)
+                            os.killpg(pid, 0)
                         except OSError:
                             break
                         time.sleep(0.1)

@@ -15,6 +15,119 @@ from geometry_msgs.msg import PoseStamped
 
 
 class TelemetryMathTests(unittest.TestCase):
+    def test_jpeg_dimensions_reads_tracking_frame_header(self):
+        payload = b"\xff\xd8\xff\xc0\x00\x11\x08\x01\xe0\x02\x80\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00"
+        self.assertEqual((640, 480), telemetry.jpeg_dimensions(payload))
+        with self.assertRaises(ValueError):
+            telemetry.jpeg_dimensions(b"not-jpeg")
+
+    def test_display_wake_is_x11_only_and_never_calls_face_api(self):
+        logger = mock.Mock()
+        controller = telemetry.DisplayWakeController(logger)
+        completed = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch("telemetry.subprocess.run", return_value=completed) as run:
+            controller._wake()
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual([["xset", "s", "reset"], ["xset", "dpms", "force", "on"]], commands)
+        self.assertTrue(all("face" not in " ".join(command) for command in commands))
+
+    def test_display_probe_follows_gnome_idle_timeout_and_dpms(self):
+        logger = mock.Mock()
+        controller = telemetry.DisplayWakeController(logger)
+        results = (
+            mock.Mock(returncode=0, stdout="uint32 480\n", stderr=""),
+            mock.Mock(returncode=0, stdout="(uint64 480001,)\n", stderr=""),
+            mock.Mock(returncode=0, stdout="Monitor is On\n", stderr=""),
+        )
+        with mock.patch("telemetry.subprocess.run", side_effect=results):
+            controller._probe_standby()
+        self.assertTrue(controller.is_standby())
+        self.assertEqual(480, controller.idle_timeout_seconds)
+
+    def test_robot_activity_clears_display_and_light_standby(self):
+        controller = telemetry.DisplayWakeController(mock.Mock())
+        controller.standby = True
+        controller.last_wake = 10.0
+        with mock.patch("telemetry.time.monotonic", return_value=11.0):
+            controller.update(True)
+        self.assertFalse(controller.is_standby())
+
+    def test_manual_light_preset_is_published_and_pauses_for_voice(self):
+        class Collector:
+            data = {"light": {"preset": "auto"}, "speech": {"state": "idle"}}
+            light_state_mtime = -1.0
+            light_last_publish = -1.0
+            light_auto_reset_pending = False
+            dashboard_light_pub = mock.Mock()
+            publish_dashboard_light = telemetry.TelemetryNode.publish_dashboard_light
+
+            def touch(self):
+                self.touched = True
+
+            def get_logger(self):
+                return mock.Mock()
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory) / "light.json"
+            state.write_text(json.dumps({
+                "preset": "bright-white", "label": "Bright white", "brightness": 50,
+            }))
+            collector = Collector()
+            with mock.patch.object(telemetry, "DASHBOARD_LIGHT_STATE", state), \
+                 mock.patch("telemetry.time.monotonic", return_value=10.0):
+                telemetry.TelemetryNode.update_dashboard_light(collector)
+            message = collector.dashboard_light_pub.publish.call_args.args[0]
+            self.assertEqual((127.5, 127.5, 127.5, 255.0), (message.r, message.g, message.b, message.a))
+            collector.data["speech"]["state"] = "speaking"
+            with mock.patch.object(telemetry, "DASHBOARD_LIGHT_STATE", state), \
+                 mock.patch("telemetry.time.monotonic", return_value=13.0):
+                telemetry.TelemetryNode.update_dashboard_light(collector)
+            self.assertEqual(1, collector.dashboard_light_pub.publish.call_count)
+
+    def test_manual_light_turns_off_for_standby_and_restores_selection(self):
+        class Display:
+            standby = True
+
+            def is_standby(self):
+                return self.standby
+
+        class Collector:
+            data = {
+                "light": {"preset": "warm-white", "brightness": 100},
+                "speech": {"state": "idle"},
+                "display_activity": {"active": False},
+            }
+            display_wake = Display()
+            light_state_mtime = -1.0
+            light_last_publish = -1.0
+            light_auto_reset_pending = False
+            light_standby = False
+            dashboard_light_pub = mock.Mock()
+            publish_dashboard_light = telemetry.TelemetryNode.publish_dashboard_light
+
+            def touch(self):
+                pass
+
+            def get_logger(self):
+                return mock.Mock()
+
+        collector = Collector()
+        with mock.patch.object(telemetry, "DASHBOARD_LIGHT_STATE", Path("/missing")), \
+             mock.patch("telemetry.time.monotonic", return_value=10.0):
+            telemetry.TelemetryNode.update_dashboard_light(collector)
+        off = collector.dashboard_light_pub.publish.call_args.args[0]
+        self.assertEqual((0.0, 0.0, 0.0, 255.0), (off.r, off.g, off.b, off.a))
+        self.assertTrue(collector.data["light"]["standby"])
+
+        collector.display_wake.standby = False
+        with mock.patch.object(telemetry, "DASHBOARD_LIGHT_STATE", Path("/missing")), \
+             mock.patch("telemetry.time.monotonic", return_value=11.0):
+            telemetry.TelemetryNode.update_dashboard_light(collector)
+        restored = collector.dashboard_light_pub.publish.call_args.args[0]
+        self.assertEqual((255.0, 190.0, 115.0, 255.0),
+                         (restored.r, restored.g, restored.b, restored.a))
+        self.assertFalse(collector.data["light"]["standby"])
+
     def test_battery_curve_endpoints_and_interpolation(self):
         self.assertEqual(telemetry.battery_percent(9.5), 0)
         self.assertEqual(telemetry.battery_percent(12.8), 100)
@@ -316,6 +429,36 @@ class TelemetryMathTests(unittest.TestCase):
 
 
 class ServerParsingTests(unittest.TestCase):
+    def test_standard_restart_stops_before_starting_profile(self):
+        responses = [
+            mock.Mock(status=200, read=mock.Mock(return_value=b'{"stopped":["mcp"]}')),
+            mock.Mock(status=200, read=mock.Mock(return_value=b'{"profile":"standard"}')),
+        ]
+        connections = []
+
+        def connection_factory(*_args, **_kwargs):
+            connection = mock.Mock()
+            connection.getresponse.return_value = responses[len(connections)]
+            connections.append(connection)
+            return connection
+
+        with mock.patch("server.HTTPConnection", side_effect=connection_factory), \
+             mock.patch("server.read_text", return_value="token"):
+            result = server.restart_standard_profile()
+        self.assertTrue(result["ok"])
+        self.assertEqual("/v1/stack/stop", connections[0].request.call_args.args[1])
+        self.assertEqual("/v1/profiles/standard/start", connections[1].request.call_args.args[1])
+
+    def test_light_selection_is_validated_clamped_and_persisted(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(server, "DASHBOARD_LIGHT_STATE", Path(directory) / "light.json"):
+            result = server.set_dashboard_light("bright-white", 160)
+            saved = json.loads(server.DASHBOARD_LIGHT_STATE.read_text())
+            self.assertEqual(100, result["brightness"])
+            self.assertEqual("bright-white", saved["preset"])
+            with self.assertRaisesRegex(ValueError, "Unknown light preset"):
+                server.set_dashboard_light("ultraviolet", 50)
+
     def test_child_identity_is_temporary_and_filters_wrong_name(self):
         with tempfile.TemporaryDirectory() as directory:
             state_path = Path(directory) / "child.json"

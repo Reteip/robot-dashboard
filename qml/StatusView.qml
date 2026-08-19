@@ -39,6 +39,7 @@ Item {
         var values = value("telemetry.events.values", [])
         return values.slice(Math.max(0, values.length - 4)).reverse()
     }
+    function trackingActive() { return Boolean(value("telemetry.tracking.active", false)) }
 
     GridLayout {
         anchors.fill: parent
@@ -178,7 +179,9 @@ Item {
         }
         ConsolePanel {
             Layout.row: 1; Layout.column: 2; Layout.columnSpan: 3; Layout.rowSpan: 2; Layout.preferredWidth: 1172; Layout.fillWidth: true; Layout.fillHeight: true
-            title: "M3 PRO DIGITAL TWIN"; tag: root.value("telemetry.joints.available", false) ? "ARM + BASE LIVE" : "WAITING FOR ARM"; accent: root.cyan
+            title: root.trackingActive() ? "ROBOT VISION" : "M3 PRO DIGITAL TWIN"
+            tag: root.trackingActive() ? (root.value("telemetry.tracking.fresh", false) ? "● TRACKING" : "STREAM LOST") : (root.value("telemetry.joints.available", false) ? "ARM + BASE LIVE" : "WAITING FOR ARM")
+            accent: root.trackingActive() ? root.mint : root.cyan
             DigitalTwin {
                 id: twin
                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
@@ -187,10 +190,12 @@ Item {
                 endEffector: root.value("telemetry.end_effector", ({}))
                 motion: root.value("telemetry.motion", ({}))
                 cyan: root.cyan; mint: root.mint
+                visible: !root.trackingActive()
             }
             Column {
                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.bottomMargin: 2
                 height: parent.height * .33; spacing: 6
+                visible: !root.trackingActive()
                 Text { text: "ARM JOINTS"; color: "#749aae"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1 }
                 Grid { width: parent.width; columns: 3; spacing: 4
                     Repeater { model: ["J1", "J2", "J3", "J4", "J5", "J6"]
@@ -221,6 +226,11 @@ Item {
                         Text { text: root.number("telemetry.motion.angular_dps", 0).toFixed(1) + "°/s"; color: root.cyan; font.pixelSize: 13; font.bold: true }
                     }
                 }
+            }
+            TrackingView {
+                anchors.fill: parent
+                visible: root.trackingActive()
+                tracking: root.value("telemetry.tracking", ({}))
             }
         }
     }

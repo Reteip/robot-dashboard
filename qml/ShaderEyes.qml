@@ -25,6 +25,9 @@ ApplicationWindow {
     property real lastInteractionAt: 0
     property bool snoring: false
     property bool snoredSinceInteraction: false
+    property bool snoreArmed: false
+    property real snoreArmedAt: 0
+    property real snoreIdleAt: 0
     property real linearSpeed: 0
     property bool navigationActive: false
     property bool pinchAngry: false
@@ -53,7 +56,6 @@ ApplicationWindow {
     property real rightTilt: (mood === "speaking" ? 14 : recentPinches >= 5 || mood === "alert" || mood === "angry" ? -15 : pinchAngry ? -9 : mood === "tired" ? 8 : mood === "searching" ? 3 : 0) + cheekWiggle
     onVoiceStateChanged: {
         if (voiceState === "listening") {
-            markInteraction(false)
             if (hiccuping && hiccupCanVoiceCure) cureHiccups()
         }
     }
@@ -93,6 +95,17 @@ ApplicationWindow {
         if (pinchAngry) return .29
         return expressionHeight
     }
+    function armSnore() {
+        snoreArmed = true
+        snoreArmedAt = shaderTime
+        snoreIdleAt = shaderTime
+        snoredSinceInteraction = false
+    }
+    function taskActive() {
+        return voiceState !== "idle" || hiccuping || navigationActive ||
+            Math.abs(linearSpeed) > .015 || Math.abs(turnRate) > 1.5 ||
+            ["", "idle", "ready"].indexOf(String(activity).toLowerCase()) < 0
+    }
     function registerPinch(screenX, screenY) {
         // A pinch only counts when it starts over one of the two eyes, leaving
         // the rest of the CRT screen free for its normal controls.
@@ -104,7 +117,7 @@ ApplicationWindow {
         else return
     }
     function pinchEye(side) {
-        if (markInteraction()) return
+        if (markInteraction()) { armSnore(); return }
         if (side === "left") {
             leftPinched = true
             leftPinchEnd.restart()
@@ -121,27 +134,31 @@ ApplicationWindow {
             pinchAngry = true
             angerEnd.restart()
         }
+        armSnore()
     }
     function pinchMouth() {
-        if (markInteraction()) return
+        if (markInteraction()) { armSnore(); return }
         if (cureHiccups()) return
         mouthPinched = true
         mouthPinchEnd.restart()
         post("/api/mouth/pinch")
+        armSnore()
     }
     function boopNose() {
-        if (markInteraction()) return
+        if (markInteraction()) { armSnore(); return }
         if (cureHiccups()) return
         noseSurprised = true
         noseReset.restart()
         post("/api/face/nose")
+        armSnore()
     }
     function tickleCheek(side) {
-        if (markInteraction()) return
+        if (markInteraction()) { armSnore(); return }
         if (cureHiccups()) return
         cheekWiggle = side === "left" ? -7 : 7
         cheekReset.restart()
         post("/api/face/cheek")
+        armSnore()
     }
     function toggleSleep() {
         if (markInteraction()) return
@@ -173,8 +190,17 @@ ApplicationWindow {
         return true
     }
     function startSnoring() {
-        if (snoredSinceInteraction || snoring || eyesSleeping || hiccuping || voiceState !== "idle") return
-        if (shaderTime - lastInteractionAt < 120 || Math.abs(linearSpeed) > .015 || Math.abs(turnRate) > 1.5 || navigationActive) return
+        if (!snoreArmed || snoredSinceInteraction || snoring || eyesSleeping) return
+        if (taskActive()) {
+            // Face reactions speak and may briefly move the base. Let that
+            // immediate reaction finish, but cancel for any later robot task.
+            if (shaderTime - snoreArmedAt <= 15) snoreIdleAt = 0
+            else snoreArmed = false
+            return
+        }
+        if (snoreIdleAt <= 0) { snoreIdleAt = shaderTime; return }
+        if (shaderTime - snoreIdleAt < 120) return
+        snoreArmed = false
         snoring = true
         snoredSinceInteraction = true
         eyesSleeping = true
@@ -261,7 +287,7 @@ ApplicationWindow {
     Timer { id: hiccupAutoStop; interval: 20000; onTriggered: eyes.cureHiccups() }
     Timer { interval: 2400; running: eyes.hiccuping; repeat: true; triggeredOnStart: true; onTriggered: { eyes.mouthPinched = true; mouthPinchEnd.restart(); eyes.noseSurprised = true; noseReset.restart(); eyes.post("/api/face/hiccup-jolt") } }
     Timer { interval: 75000; running: !eyes.eyesSleeping; repeat: true; onTriggered: { if (eyes.shaderTime - eyes.lastInteractionAt <= 80 && Math.random() < .35) eyes.startHiccups() } }
-    Timer { interval: 1000; running: true; repeat: true; onTriggered: eyes.startSnoring() }
+    Timer { interval: 1000; running: eyes.snoreArmed; repeat: true; onTriggered: eyes.startSnoring() }
     Timer { interval: 7000; running: eyes.snoring; repeat: true; triggeredOnStart: true; onTriggered: eyes.post("/api/face/snore") }
     Timer { id: snoreEnd; interval: 30000; onTriggered: eyes.finishSnoring() }
     Timer { id: pinchWindow; interval: 3200; onTriggered: eyes.recentPinches = 0 }

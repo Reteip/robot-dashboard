@@ -100,6 +100,17 @@ class ServiceCatalogTests(unittest.TestCase):
             self.assertEqual(456, result["pid"])
             self.assertEqual([], result["missing_nodes"])
 
+    def test_mcp_status_recognizes_installed_executable_after_launcher_exits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+            processes = [
+                (789, "/usr/bin/python3 /opt/robot/install/multi_brains_pre/lib/multi_brains_pre/mcp_service --ros-args"),
+            ]
+            with mock.patch.object(manager, "missing_requirements", return_value=[]):
+                result = manager.status("mcp", set(), processes)
+            self.assertEqual("external", result["state"])
+            self.assertEqual(789, result["pid"])
+
     def test_network_modes_show_both_adapters_and_switch_only_the_requested_profile(self):
         status = mock.Mock(stdout="wlP1p1s0:wifi:connected:Hotspot\nwlx001f05570672:wifi:connected:wifihaar-mt7612u\n", returncode=0)
         switched = mock.Mock(stdout="activated", stderr="", returncode=0)
