@@ -1,0 +1,425 @@
+{
+  "source_urdf": "m3pro.urdf",
+  "projection": "left_orthographic",
+  "pixels_per_meter": 1800,
+  "excluded": [
+    "Camera.STL",
+    "arm_base_Link.STL"
+  ],
+  "fixed_body": "m3pro-chassis-photo-alpha.png",
+  "visuals": [
+    {
+      "link": "arm1",
+      "mesh": "arm1.STL",
+      "asset": "arm1.png",
+      "rgba": [
+        198,
+        193,
+        188,
+        255
+      ],
+      "min_x": -0.027467582374811172,
+      "max_x": 0.027499057352542877,
+      "min_z": -0.0066999997943639755,
+      "max_z": 0.04349999874830246,
+      "origin_x_px": 55.44164827466011,
+      "origin_y_px": 84.29999774694443
+    },
+    {
+      "link": "arm2",
+      "mesh": "arm2.STL",
+      "asset": "arm2.png",
+      "rgba": [
+        229,
+        234,
+        237,
+        255
+      ],
+      "min_x": -0.015446952544152737,
+      "max_x": 0.013608047738671303,
+      "min_z": -0.014220787212252617,
+      "max_z": 0.0927787572145462,
+      "origin_x_px": 33.804514579474926,
+      "origin_y_px": 173.00176298618317
+    },
+    {
+      "link": "arm3",
+      "mesh": "arm3.STL",
+      "asset": "arm3.png",
+      "rgba": [
+        229,
+        234,
+        237,
+        255
+      ],
+      "min_x": -0.015775946900248528,
+      "max_x": 0.013935007154941559,
+      "min_z": -0.014790000393986702,
+      "max_z": 0.09220986068248749,
+      "origin_x_px": 34.39670442044735,
+      "origin_y_px": 171.97774922847748
+    },
+    {
+      "link": "arm4",
+      "mesh": "arm4.STL",
+      "asset": "arm4.png",
+      "rgba": [
+        229,
+        234,
+        237,
+        255
+      ],
+      "min_x": -0.015447348356246948,
+      "max_x": 0.03455336391925812,
+      "min_z": -0.015360000543296337,
+      "max_z": 0.07628999650478363,
+      "origin_x_px": 33.80522704124451,
+      "origin_y_px": 143.32199370861053
+    },
+    {
+      "link": "arm5",
+      "mesh": "arm5.STL",
+      "asset": "arm5.png",
+      "rgba": [
+        52,
+        52,
+        52,
+        255
+      ],
+      "min_x": -0.010500145144760609,
+      "max_x": 0.04235037788748741,
+      "min_z": -0.0015250002034008503,
+      "max_z": 0.039274998009204865,
+      "origin_x_px": 24.900261260569096,
+      "origin_y_px": 76.69499641656876
+    },
+    {
+      "link": "rlink1",
+      "mesh": "rlink1.STL",
+      "asset": "rlink1.png",
+      "rgba": [
+        229,
+        234,
+        237,
+        255
+      ],
+      "min_x": -0.013641729950904846,
+      "max_x": 0.03394295647740364,
+      "min_z": -0.011000004597008228,
+      "max_z": 0.0030000037513673306,
+      "origin_x_px": 30.555113911628723,
+      "origin_y_px": 11.400006752461195
+    },
+    {
+      "link": "rlink2",
+      "mesh": "rlink2.STL",
+      "asset": "rlink2.png",
+      "rgba": [
+        229,
+        234,
+        237,
+        255
+      ],
+      "min_x": -0.003981100395321846,
+      "max_x": 0.05078418552875519,
+      "min_z": -0.00800000037997961,
+      "max_z": -0.001999999862164259,
+      "origin_x_px": 13.165980711579323,
+      "origin_y_px": 2.400000248104334
+    },
+    {
+      "link": "rlink3",
+      "mesh": "rlink3.STL",
+      "asset": "rlink3.png",
+      "rgba": [
+        229,
+        234,
+        237,
+        255
+      ],
+      "min_x": -0.002961301477625966,
+      "max_x": 0.03296130150556564,
+      "min_z": -0.0130000039935112,
+      "max_z": 0.0030000037513673306,
+      "origin_x_px": 11.330342659726739,
+      "origin_y_px": 11.400006752461195
+    },
+    {
+      "link": "llink1",
+      "mesh": "llink1.STL",
+      "asset": "llink1.png",
+      "rgba": [
+        229,
+        234,
+        237,
+        255
+      ],
+      "min_x": -0.013743177056312561,
+      "max_x": 0.03394296020269394,
+      "min_z": -0.010999999940395355,
+      "max_z": 0.008500000461935997,
+      "origin_x_px": 30.73771870136261,
+      "origin_y_px": 21.300000831484795
+    },
+    {
+      "link": "llink2",
+      "mesh": "llink2.STL",
+      "asset": "llink2.png",
+      "rgba": [
+        229,
+        234,
+        237,
+        255
+      ],
+      "min_x": -0.003976834937930107,
+      "max_x": 0.05089600011706352,
+      "min_z": -0.008249999955296516,
+      "max_z": -0.0022499999031424522,
+      "origin_x_px": 13.158302888274193,
+      "origin_y_px": 1.950000174343586
+    },
+    {
+      "link": "llink3",
+      "mesh": "llink3.STL",
+      "asset": "llink3.png",
+      "rgba": [
+        229,
+        234,
+        237,
+        255
+      ],
+      "min_x": -0.002961302874609828,
+      "max_x": 0.03296130150556564,
+      "min_z": -0.013000000268220901,
+      "max_z": 0.003000000026077032,
+      "origin_x_px": 11.33034517429769,
+      "origin_y_px": 11.400000046938658
+    },
+    {
+      "link": "Gripping",
+      "mesh": "Gripping.STL",
+      "asset": "Gripping.png",
+      "rgba": [
+        229,
+        234,
+        237,
+        255
+      ],
+      "min_x": -0.08876030147075653,
+      "max_x": -0.04296030476689339,
+      "min_z": -0.0031250000465661287,
+      "max_z": -0.0001250000059371814,
+      "origin_x_px": 165.76854264736176,
+      "origin_y_px": 5.7749999893130735
+    },
+    {
+      "link": "camera_link",
+      "mesh": "DCW2.STL",
+      "asset": "camera_link.png",
+      "rgba": [
+        52,
+        52,
+        52,
+        255
+      ],
+      "min_x": -0.030550001189112663,
+      "max_x": 0.012550000101327896,
+      "min_z": -0.03503530099987984,
+      "max_z": 0.013432839885354042,
+      "origin_x_px": 60.990002140402794,
+      "origin_y_px": 30.179111793637276
+    }
+  ],
+  "joints": [
+    {
+      "name": "arm1_Joint",
+      "parent": "base_link",
+      "child": "arm1",
+      "type": "revolute",
+      "xyz": "0.033617 -1.2421E-05 0.185",
+      "rpy": "0 0 1.5708",
+      "axis": "0 0 -1",
+      "mimic": null
+    },
+    {
+      "name": "arm2_Joint",
+      "parent": "arm1",
+      "child": "arm2",
+      "type": "revolute",
+      "xyz": "-0.0021522 6.1185E-05 0.033",
+      "rpy": "0 1.5708 0",
+      "axis": "0 -1 -6.3725E-05",
+      "mimic": null
+    },
+    {
+      "name": "arm3_Joint",
+      "parent": "arm2",
+      "child": "arm3",
+      "type": "revolute",
+      "xyz": "0 0 0.08285",
+      "rpy": "0 1.5708 0",
+      "axis": "0 -1 0",
+      "mimic": null
+    },
+    {
+      "name": "arm4_Joint",
+      "parent": "arm3",
+      "child": "arm4",
+      "type": "revolute",
+      "xyz": "0 0 0.08285",
+      "rpy": "0 1.5708 0",
+      "axis": "0 -1 0",
+      "mimic": null
+    },
+    {
+      "name": "arm5_Joint",
+      "parent": "arm4",
+      "child": "arm5",
+      "type": "revolute",
+      "xyz": "0.00057305 0 0.074815",
+      "rpy": "0 0 -1.5708",
+      "axis": "0 0 1",
+      "mimic": null
+    },
+    {
+      "name": "rlink1_Joint",
+      "parent": "arm5",
+      "child": "rlink1",
+      "type": "revolute",
+      "xyz": "-0.0047503 -0.012625 0.029275",
+      "rpy": "1.5708 -0.60409 -1.5708",
+      "axis": "0 0 1",
+      "mimic": null
+    },
+    {
+      "name": "rlink2_Joint",
+      "parent": "rlink1",
+      "child": "rlink2",
+      "type": "continuous",
+      "xyz": "0.03 0 0.001",
+      "rpy": "0 0 0.9667",
+      "axis": "0 0 1",
+      "mimic": {
+        "joint": "rlink1_Joint",
+        "multiplier": "-1",
+        "offset": "0"
+      }
+    },
+    {
+      "name": "rlink3_Joint",
+      "parent": "arm5",
+      "child": "rlink3",
+      "type": "continuous",
+      "xyz": "-0.0045001 -0.0044999 0.047275",
+      "rpy": "1.5708 -0.61261 -1.5708",
+      "axis": "0 0 1",
+      "mimic": {
+        "joint": "rlink1_Joint",
+        "multiplier": "1",
+        "offset": "0"
+      }
+    },
+    {
+      "name": "llink1_Joint",
+      "parent": "arm5",
+      "child": "llink1",
+      "type": "continuous",
+      "xyz": "-0.0044997 0.012375 0.029275",
+      "rpy": "-1.5708 -0.60318 1.5708",
+      "axis": "0 0 1",
+      "mimic": {
+        "joint": "rlink1_Joint",
+        "multiplier": "-1",
+        "offset": "0"
+      }
+    },
+    {
+      "name": "llink2_Joint",
+      "parent": "llink1",
+      "child": "llink2",
+      "type": "continuous",
+      "xyz": "0.03 0 0.00125",
+      "rpy": "0 0 -0.96762",
+      "axis": "0 0 1",
+      "mimic": {
+        "joint": "rlink1_Joint",
+        "multiplier": "1",
+        "offset": "0"
+      }
+    },
+    {
+      "name": "llink3_Joint",
+      "parent": "arm5",
+      "child": "llink3",
+      "type": "continuous",
+      "xyz": "-0.0044999 0.0045001 0.047275",
+      "rpy": "-1.5708 -0.61516 1.5708",
+      "axis": "0 0 1",
+      "mimic": {
+        "joint": "rlink1_Joint",
+        "multiplier": "-1",
+        "offset": "0"
+      }
+    },
+    {
+      "name": "Gripping_Joint",
+      "parent": "arm5",
+      "child": "Gripping",
+      "type": "fixed",
+      "xyz": "-0.00062499 0.00023987 0.093235",
+      "rpy": "-0.041648 -1.5708 0.041619",
+      "axis": "0 0 0",
+      "mimic": null
+    },
+    {
+      "name": "DCW2_Joint",
+      "parent": "arm4",
+      "child": "camera_link",
+      "type": "fixed",
+      "xyz": "-0.0483883323542816 0.00245180097510241 0.0671900000306381",
+      "rpy": "1.84287098025439 -1.57079631189374 -1.81447538896515",
+      "axis": "0 0 0",
+      "mimic": null
+    },
+    {
+      "name": "lwheel1_Joint",
+      "parent": "base_link",
+      "child": "lwheel1",
+      "type": "fixed",
+      "xyz": "0.0775753787975409 0.09775 0.0399999999999998",
+      "rpy": "1.5707963267949 0 0",
+      "axis": "0 0 -1",
+      "mimic": null
+    },
+    {
+      "name": "lwheel2_Joint",
+      "parent": "base_link",
+      "child": "lwheel2",
+      "type": "fixed",
+      "xyz": "-0.0814246212024597 0.0977499999999995 0.0399976951545867",
+      "rpy": "1.5707963267949 0 0",
+      "axis": "0 0 -1",
+      "mimic": null
+    },
+    {
+      "name": "rwheel1_Joint",
+      "parent": "base_link",
+      "child": "rwheel1",
+      "type": "fixed",
+      "xyz": "0.0775753787975429 -0.0977499999999993 0.0400000000000004",
+      "rpy": "-1.5707963267949 0 0",
+      "axis": "0 0 -1",
+      "mimic": null
+    },
+    {
+      "name": "rwheel2_Joint",
+      "parent": "base_link",
+      "child": "rwheel2",
+      "type": "fixed",
+      "xyz": "-0.0814246212024577 -0.0977500000000009 0.0399976951545873",
+      "rpy": "-1.5707963267949 0 0",
+      "axis": "0 0 -1",
+      "mimic": null
+    }
+  ]
+}

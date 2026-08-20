@@ -2,4 +2,7 @@ module KruitbosRos
 Main 1.0 Main.qml
 MapView 1.0 MapView.qml
 LightDialog 1.0 LightDialog.qml
+M3ProfileLayer 1.0 M3ProfileLayer.qml
+M3ProfileTwin 1.0 M3ProfileTwin.qml
+M3ArmLink 1.0 M3ArmLink.qml
 VoiceMouth 1.0 VoiceMouth.qml

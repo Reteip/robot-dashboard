@@ -1,3 +1,4 @@
+import json
 import unittest
 from pathlib import Path
 
@@ -141,15 +142,47 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn('motion: root.value("telemetry.motion"', status)
         self.assertIn('"system.memory.percent"', status)
         self.assertIn('"system.disk_free_gb"', status)
-        self.assertIn("m3pro.urdf", twin)
+        self.assertIn("M3ProfileTwin", twin)
         self.assertNotIn("ShaderEffect", twin)
+
+    def test_digital_twin_uses_urdf_joint_chain_and_parked_pose(self):
+        twin = self.source("DigitalTwin.qml")
+        scene = self.source("M3ProfileTwin.qml")
+        # The renderer should use the robot's named ROS joints instead of
+        # assuming the publisher will always keep a particular array order.
+        for joint in ("arm1_Joint", "arm2_Joint", "arm3_Joint", "arm4_Joint", "arm5_Joint", "rlink1_Joint"):
+            self.assertIn(joint, scene)
+        self.assertIn('property real j2: jointDegrees("arm2_Joint", 1, 135)', scene)
+        self.assertIn('property real j3: jointDegrees("arm3_Joint", 2, 12)', scene)
+        self.assertIn('property real j4: jointDegrees("arm4_Joint", 3, 20)', scene)
+        self.assertIn('property real j5: jointDegrees("arm5_Joint", 4, 90)', scene)
+        self.assertIn("M3ProfileTwin", twin)
+        self.assertNotIn("Scene3D", scene)
+        self.assertNotIn("Qt3D", scene)
+        self.assertIn("hasEndEffector()", scene)
+        self.assertIn("m3pro-chassis-photo-alpha.png", scene)
+        self.assertIn("M3ArmLink", scene)
+        self.assertIn("Each moving section is a child of its physical parent pivot", scene)
+        self.assertNotIn("Camera.STL", scene)
+        self.assertNotIn("arm_base_Link.STL", scene)
+        self.assertIn("-18 - twin.gripper", scene)
+        self.assertIn("18 + twin.gripper", scene)
+        self.assertIn("m3pro-chassis-photo-alpha.png", scene)
+        self.assertIn("RotationAnimation on wheelPhase", scene)
+        self.assertIn("visible: twin.moving", scene)
+
+    def test_status_uses_explicit_latest_images_action(self):
+        status = self.source("StatusView.qml")
+        self.assertIn('text: "LATEST IMAGES"', status)
+        self.assertIn("onClicked: root.showActionVisuals = true", status)
+        self.assertNotIn("onActivated: root.showActionVisuals = true", status)
 
     def test_qml_assets_and_module_manifest_exist(self):
         qmldir = (QML / "qmldir").read_text(encoding="utf-8")
         self.assertIn("MapView 1.0 MapView.qml", qmldir)
         for component in (
             "ConsolePanel", "DigitalTwin", "EyesFace", "HistoryChart",
-            "LightDialog", "MapView", "Metric", "ServiceRow", "ServicesView", "StatusView", "TrackingView",
+            "LightDialog", "M3ArmLink", "M3ProfileLayer", "M3ProfileTwin", "MapView", "Metric", "ServiceRow", "ServicesView", "StatusView", "TrackingView",
         ):
             self.assertTrue((QML / f"{component}.qml").is_file(), component)
         for asset in (
@@ -159,6 +192,27 @@ class NativeFrontendContractTests(unittest.TestCase):
             path = ROOT / "assets" / asset
             self.assertTrue(path.is_file(), asset)
             self.assertEqual(b"\x89PNG\r\n\x1a\n", path.read_bytes()[:8], asset)
+
+        model_dir = ROOT / "assets" / "m3pro-profile"
+        manifest = model_dir / "manifest.json"
+        self.assertTrue(manifest.is_file())
+        model = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual("m3pro.urdf", model["source_urdf"])
+        self.assertEqual(["Camera.STL", "arm_base_Link.STL"], model["excluded"])
+        self.assertEqual("left_orthographic", model["projection"])
+        self.assertEqual("m3pro-chassis-photo-alpha.png", model["fixed_body"])
+        links = {visual["link"] for visual in model["visuals"]}
+        self.assertEqual(13, len(links))
+        for link in ("arm1", "arm2", "arm3", "arm4", "arm5", "Gripping", "camera_link", "rlink1", "rlink2", "rlink3", "llink1", "llink2", "llink3"):
+            self.assertIn(link, links)
+            self.assertTrue((model_dir / f"{link}.png").is_file(), link)
+        self.assertTrue((model_dir / model["fixed_body"]).is_file())
+
+    def test_profile_twin_has_no_qt3d_runtime_dependency(self):
+        installer = (ROOT / "install-dashboard.sh").read_text(encoding="utf-8")
+        audit = (ROOT / "verify-installation.sh").read_text(encoding="utf-8")
+        self.assertNotIn("qt3d", installer.lower())
+        self.assertNotIn("qt3d", audit.lower())
 
     def test_hiccups_can_be_started_by_holding_the_nose(self):
         eyes = self.source("ShaderEyes.qml")

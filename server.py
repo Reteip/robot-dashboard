@@ -38,6 +38,9 @@ SUMMARY_RETENTION_SECONDS = 3 * 365 * 24 * 60 * 60
 HISTORY_DATABASE = Path(os.environ.get("M3_DASHBOARD_DB", ROOT / "data" / "telemetry.sqlite3"))
 MAP_IMAGE = Path(os.environ.get("M3_MAP_IMAGE", "/tmp/m3-dashboard-map.png"))
 TRACKING_IMAGE = Path(os.environ.get("M3_TRACKING_IMAGE", "/tmp/m3-dashboard-tracking.jpg"))
+MANIPULATION_PROOF_DIR = Path(os.environ.get(
+    "M3_MANIPULATION_PROOF_DIR", Path.home() / ".local/state/m3pro/manipulation-proofs"
+))
 TELEMETRY_CACHE = Path(os.environ.get("M3_TELEMETRY_CACHE", "/tmp/m3-dashboard-telemetry.json"))
 DASHBOARD_TTS_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_TTS_REQUEST_DIR", "/tmp/m3-dashboard-tts-requests"))
 DASHBOARD_MOTION_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_MOTION_REQUEST_DIR", "/tmp/m3-dashboard-motion-requests"))
@@ -1701,6 +1704,45 @@ def status() -> dict[str, object]:
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         route = self.path.split("?", 1)[0]
+        if route.startswith("/api/action-visual/"):
+            name = route.removeprefix("/api/action-visual/")
+            if name not in {"before.jpg", "during.jpg", "after.jpg"}:
+                self.send_error(404, "Unknown action visual")
+                return
+            try:
+                latest = json.loads((MANIPULATION_PROOF_DIR / "latest.json").read_text(encoding="utf-8"))
+                phase = name.removesuffix(".jpg")
+                image_path = Path(str(latest.get("frames", {}).get(phase, "")))
+                if image_path.parent != MANIPULATION_PROOF_DIR or not image_path.is_file():
+                    raise OSError("action frame unavailable")
+                payload = image_path.read_bytes()
+            except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                self.send_error(404, "No action visual available yet")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route.startswith("/api/manipulation-proof/"):
+            name = route.removeprefix("/api/manipulation-proof/")
+            if name not in {"pick.jpg", "place.jpg", "move.jpg", "stack.jpg"}:
+                self.send_error(404, "Unknown manipulation proof")
+                return
+            try:
+                payload = (MANIPULATION_PROOF_DIR / name).read_bytes()
+            except OSError:
+                self.send_error(404, "No manipulation proof available yet")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if route == "/api/map.png":
             try:
                 payload = MAP_IMAGE.read_bytes()

@@ -8,6 +8,15 @@ Item {
     property var history: ({})
     property color cyan: "#24b8ff"
     property color mint: "#57db8e"
+    property int proofNonce: 0
+    property bool showActionVisuals: false
+
+    Timer {
+        interval: 3000
+        running: true
+        repeat: true
+        onTriggered: root.proofNonce++
+    }
 
     function value(path, fallback) {
         var result = status
@@ -179,23 +188,31 @@ Item {
         }
         ConsolePanel {
             Layout.row: 1; Layout.column: 2; Layout.columnSpan: 3; Layout.rowSpan: 2; Layout.preferredWidth: 1172; Layout.fillWidth: true; Layout.fillHeight: true
-            title: root.trackingActive() ? "ROBOT VISION" : "M3 PRO DIGITAL TWIN"
+            title: root.trackingActive() ? "ROBOT VISION" : (root.showActionVisuals ? "LATEST ACTION VISUALS" : "M3 PRO DIGITAL TWIN")
             tag: root.trackingActive() ? (root.value("telemetry.tracking.fresh", false) ? "● TRACKING" : "STREAM LOST") : (root.value("telemetry.joints.available", false) ? "ARM + BASE LIVE" : "WAITING FOR ARM")
             accent: root.trackingActive() ? root.mint : root.cyan
             DigitalTwin {
                 id: twin
                 anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-                height: parent.height * .63
+                height: parent.height * .75
                 jointValues: root.value("telemetry.joints.values", [])
                 endEffector: root.value("telemetry.end_effector", ({}))
                 motion: root.value("telemetry.motion", ({}))
                 cyan: root.cyan; mint: root.mint
-                visible: !root.trackingActive()
+                visible: !root.trackingActive() && !root.showActionVisuals
+            }
+            Button {
+                anchors.right: parent.right; anchors.top: parent.top; anchors.margins: 8
+                z: 4; width: 118; height: 28
+                visible: !root.trackingActive() && !root.showActionVisuals
+                text: "LATEST IMAGES"
+                font.pixelSize: 9; font.bold: true
+                onClicked: root.showActionVisuals = true
             }
             Column {
                 anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.bottomMargin: 2
-                height: parent.height * .33; spacing: 6
-                visible: !root.trackingActive()
+                height: parent.height * .24; spacing: 6
+                visible: !root.trackingActive() && !root.showActionVisuals
                 Text { text: "ARM JOINTS"; color: "#749aae"; font.pixelSize: 10; font.bold: true; font.letterSpacing: 1 }
                 Grid { width: parent.width; columns: 3; spacing: 4
                     Repeater { model: ["J1", "J2", "J3", "J4", "J5", "J6"]
@@ -226,6 +243,37 @@ Item {
                         Text { text: root.number("telemetry.motion.angular_dps", 0).toFixed(1) + "°/s"; color: root.cyan; font.pixelSize: 13; font.bold: true }
                     }
                 }
+            }
+            Item {
+                anchors.fill: parent
+                visible: !root.trackingActive() && root.showActionVisuals
+                Column {
+                    anchors.fill: parent; anchors.margins: 8; spacing: 8
+                    Row {
+                        width: parent.width
+                        Text { text: "BEFORE → DURING → AFTER"; color: root.mint; font.pixelSize: 11; font.bold: true; font.letterSpacing: 1 }
+                        Item { width: parent.width - 290; height: 1 }
+                        Text { text: "CLICK TO RETURN TO TWIN"; color: "#6f95aa"; font.pixelSize: 9; font.bold: true }
+                    }
+                    Row {
+                        width: parent.width; height: parent.height - 30; spacing: 8
+                        Repeater {
+                            model: [["BEFORE", "before.jpg"], ["DURING", "during.jpg"], ["AFTER", "after.jpg"]]
+                            delegate: Rectangle {
+                                width: (parent.width - 16) / 3; height: parent.height
+                                color: "#071a27"; border.color: "#1a4b64"; radius: 5; clip: true
+                                Text { z: 2; anchors.left: parent.left; anchors.leftMargin: 8; anchors.top: parent.top; anchors.topMargin: 6
+                                    text: modelData[0]; color: root.mint; font.pixelSize: 9; font.bold: true }
+                                Image { id: actionImage; anchors.fill: parent; anchors.margins: 3
+                                    source: "http://127.0.0.1:8765/api/action-visual/" + modelData[1] + "?v=" + root.proofNonce
+                                    fillMode: Image.PreserveAspectFit; asynchronous: true; cache: false }
+                                Text { anchors.centerIn: parent; visible: actionImage.status !== Image.Ready
+                                    text: "NO FRAME"; color: "#52758a"; font.pixelSize: 11; font.bold: true }
+                            }
+                        }
+                    }
+                }
+                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.showActionVisuals = false }
             }
             TrackingView {
                 anchors.fill: parent
