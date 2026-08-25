@@ -18,7 +18,15 @@ ApplicationWindow {
     property var selectedService: ({})
     property var selectedLog: []
     property string selectedModeTitle: ""
-    property var selectedModeServices: []
+    property var selectedModeIds: []
+    property var selectedModeServices: {
+        var listed = []
+        for (var i = 0; i < selectedModeIds.length; ++i) {
+            var found = serviceById(selectedModeIds[i])
+            if (found) listed.push(found)
+        }
+        return listed
+    }
     property int activePage: 1
     property string eyeMood: "awake"
     property string voiceState: "idle"
@@ -363,12 +371,7 @@ ApplicationWindow {
     }
     function openMode(title, ids) {
         selectedModeTitle = title
-        var listed = []
-        for (var i = 0; i < ids.length; ++i) {
-            var service = serviceById(ids[i])
-            if (service) listed.push(service)
-        }
-        selectedModeServices = listed
+        selectedModeIds = ids
         if (title === "NAVIGATION") refreshNavigationLibrary()
         modeDetail.open()
     }
@@ -559,7 +562,7 @@ ApplicationWindow {
     }
     Dialog {
         id: modeDetail
-        modal: true; focus: true
+        modal: true; focus: true; closePolicy: Popup.CloseOnEscape
         width: Math.min(app.width - 48, 1840); height: Math.min(app.height - 48, 1000)
         anchors.centerIn: Overlay.overlay
         padding: 22
@@ -569,6 +572,7 @@ ApplicationWindow {
                 Column { Layout.fillWidth: true
                     Label { text: app.selectedModeTitle + " OPTIONS"; color: "#e0f4ff"; font.pixelSize: 27; font.bold: true }
                     Label { text: app.selectedModeTitle === "MAPPING" ? "Start one mapper, drive the robot, then save the live map" : app.selectedModeTitle === "EXPLORE" ? "Autonomously maps the house · Nav2 avoids obstacles with lidar + depth camera · stops itself when fully explored" : "Localize first · then choose ONE target or build a MULTI-STOP route · drag on the map to set heading"; color: "#83abc3"; font.pixelSize: 13 }
+                    Label { visible: text.length > 0; text: app.notice; color: app.cyan; font.pixelSize: 12; font.bold: true }
                 }
                 Button { text: "×"; width: 54; height: 50; onClicked: modeDetail.close()
                     contentItem: Label { text: parent.text; color: "#b7d9ef"; font.pixelSize: 30; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
@@ -600,7 +604,7 @@ ApplicationWindow {
             GridLayout { Layout.fillWidth: true; Layout.fillHeight: true; columns: 2; columnSpacing: 12; rowSpacing: 12
                 Repeater { model: app.selectedModeServices
                     delegate: Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 104; radius: 10; color: "#091d2e"; border.color: app.serviceColor(modelData.state)
-                        MouseArea { anchors.fill: parent; z: 0; cursorShape: Qt.PointingHandCursor; onClicked: { modeDetail.close(); app.openService(modelData) } }
+                        MouseArea { anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: actionButton.left; z: 0; cursorShape: Qt.PointingHandCursor; onClicked: { modeDetail.close(); app.openService(modelData) } }
                         Column { anchors.left: parent.left; anchors.right: actionButton.left; anchors.leftMargin: 14; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 7
                             Text { text: modelData.name; color: "#def2ff"; font.pixelSize: 14; font.bold: true; width: parent.width; elide: Text.ElideRight }
                             Text { text: modelData.description || modelData.diagnosis || ""; color: "#7fa4b9"; font.pixelSize: 10; width: parent.width; elide: Text.ElideRight }
