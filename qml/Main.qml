@@ -601,9 +601,31 @@ ApplicationWindow {
                 onLoadRequested: app.loadNavigationItem(index)
                 onDeleteRequested: app.deleteNavigationItem(index)
             }
-            GridLayout { Layout.fillWidth: true; Layout.fillHeight: true; columns: 2; columnSpacing: 12; rowSpacing: 12
-                Repeater { model: app.selectedModeServices
-                    delegate: Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 104; radius: 10; color: "#091d2e"; border.color: app.serviceColor(modelData.state)
+            ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; spacing: 12
+                Rectangle {
+                    id: exploreCamera
+                    visible: app.selectedModeTitle === "EXPLORE"
+                    Layout.fillWidth: true; Layout.preferredHeight: visible ? 390 : 0
+                    color: "#04101a"; border.color: camera.available ? app.cyan : "#23465a"; radius: 10; clip: true
+                    property var camera: app.value("telemetry.camera", ({}))
+                    property int refreshNonce: 0
+                    Timer { interval: 500; running: exploreCamera.visible; repeat: true; onTriggered: exploreCamera.refreshNonce += 1 }
+                    Text { x: 14; y: 12; text: "LIVE CAMERA"; color: exploreCamera.camera.available ? app.cyan : "#7899ae"; font.pixelSize: 12; font.bold: true; font.letterSpacing: 1.2 }
+                    Text { anchors.right: parent.right; anchors.rightMargin: 14; y: 13; text: exploreCamera.camera.available ? "● ORBBEC RGB" : "○ WAITING FOR CAMERA"; color: exploreCamera.camera.available ? app.cyan : "#f0ae36"; font.pixelSize: 10; font.bold: true }
+                    Rectangle {
+                        x: 14; y: 42; width: parent.width - 28; height: parent.height - 56
+                        color: "#071925"; border.color: "#173d52"; radius: 7; clip: true
+                        Image {
+                            anchors.fill: parent
+                            source: exploreCamera.camera.available ? "http://127.0.0.1:8765/api/camera.jpg?v=" + String(exploreCamera.refreshNonce) : ""
+                            cache: false; asynchronous: true; fillMode: Image.PreserveAspectFit; smooth: true
+                        }
+                        Text { anchors.centerIn: parent; visible: !exploreCamera.camera.available; text: "Waiting for /camera/color/image_raw/compressed"; color: "#718fa2"; font.pixelSize: 12 }
+                    }
+                }
+                GridLayout { Layout.fillWidth: true; Layout.fillHeight: true; columns: 2; columnSpacing: 12; rowSpacing: 12
+                    Repeater { model: app.selectedModeServices
+                        delegate: Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 104; radius: 10; color: "#091d2e"; border.color: app.serviceColor(modelData.state)
                         MouseArea { anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: actionButton.left; z: 0; cursorShape: Qt.PointingHandCursor; onClicked: { modeDetail.close(); app.openService(modelData) } }
                         Column { anchors.left: parent.left; anchors.right: actionButton.left; anchors.leftMargin: 14; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 7
                             Text { text: modelData.name; color: "#def2ff"; font.pixelSize: 14; font.bold: true; width: parent.width; elide: Text.ElideRight }
@@ -625,6 +647,7 @@ ApplicationWindow {
                     }
                 }
             }
+        }
         }
     }
     Dialog {

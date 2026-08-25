@@ -21,6 +21,33 @@ class TelemetryMathTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             telemetry.jpeg_dimensions(b"not-jpeg")
 
+    def test_camera_frame_cache_is_atomic_and_rate_limited(self):
+        payload = b"\xff\xd8\xff\xc0\x00\x11\x08\x01\xe0\x02\x80\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00"
+        message = telemetry.CompressedImage(data=payload)
+
+        class Collector:
+            data = {"camera": {"sequence": 0}}
+            camera_last_cache = -1.0
+
+            def touch(self):
+                self.touched = True
+
+            def get_logger(self):
+                return mock.Mock()
+
+        collector = Collector()
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "camera.jpg"
+            with mock.patch.object(telemetry, "CAMERA_IMAGE", image), \
+                 mock.patch("telemetry.time.monotonic", side_effect=[10.0, 10.1]):
+                telemetry.TelemetryNode.on_camera_image(collector, message)
+                telemetry.TelemetryNode.on_camera_image(collector, message)
+            self.assertEqual(payload, image.read_bytes())
+            self.assertEqual(1, collector.data["camera"]["sequence"])
+            self.assertEqual("rgb", collector.data["camera"]["source"])
+            self.assertEqual((640, 480), (
+                collector.data["camera"]["width"], collector.data["camera"]["height"]))
+
     def test_display_wake_is_x11_only_and_never_calls_face_api(self):
         logger = mock.Mock()
         controller = telemetry.DisplayWakeController(logger)

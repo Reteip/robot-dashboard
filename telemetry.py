@@ -33,6 +33,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 CACHE = Path(os.environ.get("M3_TELEMETRY_CACHE", "/tmp/m3-dashboard-telemetry.json"))
 MAP_IMAGE = Path(os.environ.get("M3_MAP_IMAGE", "/tmp/m3-dashboard-map.png"))
 TRACKING_IMAGE = Path(os.environ.get("M3_TRACKING_IMAGE", "/tmp/m3-dashboard-tracking.jpg"))
+CAMERA_IMAGE = Path(os.environ.get("M3_CAMERA_IMAGE", "/tmp/m3-dashboard-camera.jpg"))
 DASHBOARD_TTS_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_TTS_REQUEST_DIR", "/tmp/m3-dashboard-tts-requests"))
 DASHBOARD_MOTION_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_MOTION_REQUEST_DIR", "/tmp/m3-dashboard-motion-requests"))
 DASHBOARD_LIGHT_STATE = Path(os.environ.get(
@@ -355,7 +356,7 @@ class TelemetryNode(Node):
     def __init__(self) -> None:
         super().__init__("m3_dashboard_telemetry")
         self.data: dict[str, object] = {
-            "collector_version": 12,
+            "collector_version": 13,
             "updated": 0,
             "joints": {"available": False, "values": []},
             "end_effector": {"available": False, "frame": "arm5"},
@@ -368,6 +369,10 @@ class TelemetryNode(Node):
             "map": {"available": False, "sequence": 0},
             "tracking": {
                 "active": False, "available": False, "fresh": False,
+                "sequence": 0, "received": 0, "width": 0, "height": 0,
+            },
+            "camera": {
+                "available": False, "fresh": False,
                 "sequence": 0, "received": 0, "width": 0, "height": 0,
             },
             "display_activity": {"active": False, "kind": "idle", "sequence": 0, "started": 0},
@@ -403,6 +408,7 @@ class TelemetryNode(Node):
         self.light_last_publish = -1.0
         self.light_auto_reset_pending = False
         self.light_standby = False
+        self.camera_last_cache = -1.0
         self.display_wake = DisplayWakeController(self.get_logger())
         self.tf_buffer = Buffer(cache_time=Duration(seconds=5))
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -444,6 +450,9 @@ class TelemetryNode(Node):
         self.create_subscription(
             CompressedImage, "/tracking/image_annotated/compressed",
             self.on_tracking_image, tracking_qos)
+        self.create_subscription(
+            CompressedImage, "/camera/color/image_raw/compressed",
+            self.on_camera_image, tracking_qos)
         self.create_subscription(Bool, "/tracking/active", self.on_tracking_active, tracking_state_qos)
         self.dashboard_tts_pub = self.create_publisher(String, "/tts", 10)
         self.dashboard_followup_pub = self.create_publisher(String, "/dashboard_followup", 10)
@@ -801,6 +810,31 @@ class TelemetryNode(Node):
         }
         self.touch()
 
+    def on_camera_image(self, message: CompressedImage) -> None:
+        now = time.monotonic()
+        if now - self.camera_last_cache < 0.5:
+            return
+        payload = bytes(message.data)
+        try:
+            width, height = jpeg_dimensions(payload)
+            descriptor, temporary = tempfile.mkstemp(
+                prefix="m3-camera-", suffix=".jpg", dir=str(CAMERA_IMAGE.parent))
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(payload)
+            os.replace(temporary, CAMERA_IMAGE)
+        except (OSError, ValueError) as error:
+            self.get_logger().warning(f"Could not cache camera frame: {error}")
+            return
+        self.camera_last_cache = now
+        previous = self.data.get("camera", {})
+        sequence = int(previous.get("sequence", 0)) + 1 if isinstance(previous, dict) else 1
+        self.data["camera"] = {
+            "available": True, "fresh": True, "sequence": sequence,
+            "received": round(time.time(), 3), "width": width, "height": height,
+            "source": "rgb",
+        }
+        self.touch()
+
     def on_navigation_path(self, message: NavigationPath) -> None:
         TelemetryNode.store_navigation_path(self, message, "navigation_path")
 
@@ -1098,6 +1132,12 @@ class TelemetryNode(Node):
         )
         tracking["available"] = bool(tracking.get("fresh") and TRACKING_IMAGE.is_file())
         self.data["tracking"] = tracking
+        camera = dict(self.data.get("camera", {}))
+        camera["fresh"] = bool(
+            camera.get("received") and now - float(camera.get("received", 0)) <= 2.5
+        )
+        camera["available"] = bool(camera.get("fresh") and CAMERA_IMAGE.is_file())
+        self.data["camera"] = camera
         activity = self._display_activity(now)
         previous_display = self.data.get("display_activity", {})
         changed = bool(activity["active"]) != bool(previous_display.get("active")) or (

@@ -38,6 +38,7 @@ SUMMARY_RETENTION_SECONDS = 3 * 365 * 24 * 60 * 60
 HISTORY_DATABASE = Path(os.environ.get("M3_DASHBOARD_DB", ROOT / "data" / "telemetry.sqlite3"))
 MAP_IMAGE = Path(os.environ.get("M3_MAP_IMAGE", "/tmp/m3-dashboard-map.png"))
 TRACKING_IMAGE = Path(os.environ.get("M3_TRACKING_IMAGE", "/tmp/m3-dashboard-tracking.jpg"))
+CAMERA_IMAGE = Path(os.environ.get("M3_CAMERA_IMAGE", "/tmp/m3-dashboard-camera.jpg"))
 MANIPULATION_PROOF_DIR = Path(os.environ.get(
     "M3_MANIPULATION_PROOF_DIR", Path.home() / ".local/state/m3pro/manipulation-proofs"
 ))
@@ -1769,6 +1770,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route == "/api/camera.jpg":
+            try:
+                if time.time() - CAMERA_IMAGE.stat().st_mtime > 3.0:
+                    raise OSError("stale camera frame")
+                payload = CAMERA_IMAGE.read_bytes()
+            except OSError:
+                self.send_error(404, "No fresh camera frame")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "image/jpeg")
+            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
             self.send_header("Content-Length", str(len(payload)))
             self.end_headers()
             self.wfile.write(payload)

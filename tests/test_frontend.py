@@ -133,6 +133,14 @@ class NativeFrontendContractTests(unittest.TestCase):
             main,
         )
 
+    def test_explore_popup_shows_live_camera_beside_map(self):
+        main = self.source("Main.qml")
+        self.assertIn('text: "LIVE CAMERA"', main)
+        self.assertIn('app.value("telemetry.camera", ({})', main)
+        self.assertIn('/api/camera.jpg?v=', main)
+        self.assertIn('visible: app.selectedModeTitle === "EXPLORE"', main)
+        self.assertIn('Timer { interval: 500; running: exploreCamera.visible', main)
+
     def test_status_and_digital_twin_use_live_telemetry(self):
         status = self.source("StatusView.qml")
         twin = self.source("DigitalTwin.qml")
