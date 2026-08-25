@@ -114,7 +114,7 @@ Item {
                                 MouseArea { anchors.fill: parent; z: 0; cursorShape: Qt.PointingHandCursor; onClicked: {
                                     if (modelData[1] === "MAPPING") root.openMode("MAPPING", root.mappingIds.concat(root.mappingActionIds))
                                     else if (modelData[1] === "NAVIGATION") root.openMode("NAVIGATION", root.navigationIds)
-                                    else if (modelData[1] === "EXPLORE") root.openMode("EXPLORE", root.exploreIds)
+                                    else if (modelData[1] === "EXPLORE") root.openMode("EXPLORE", root.exploreIds.concat(root.mappingActionIds))
                                     else if (target) root.openService(target)
                                 } }
                                 Text { x: 11; anchors.verticalCenter: parent.verticalCenter; text: modelData[0]; color: "#78c8fb"; font.pixelSize: 20; font.bold: true }
@@ -128,7 +128,7 @@ Item {
                                         if (modelData[1] === "STANDARD") root.standardActive() ? root.restartStandard() : root.startStandard()
                                         else if (modelData[1] === "MAPPING") root.openMode("MAPPING", root.mappingIds.concat(root.mappingActionIds))
                                         else if (modelData[1] === "NAVIGATION") root.openMode("NAVIGATION", root.navigationIds)
-                                        else if (modelData[1] === "EXPLORE") root.openMode("EXPLORE", root.exploreIds)
+                                        else if (modelData[1] === "EXPLORE") root.openMode("EXPLORE", root.exploreIds.concat(root.mappingActionIds))
                                         else if (target) root.serviceAction(target.id, root.worst(modelData[2]) === "stopped" ? "start" : "stop")
                                     }
                                     contentItem: Text { text: parent.text; color: parent.enabled ? root.color(root.modeState(modelData[2])) : "#637b8a"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }

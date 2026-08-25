@@ -364,9 +364,9 @@ ApplicationWindow {
         return service && ["running", "external", "degraded"].includes(service.state)
     }
     function mappingActionReady(id) {
-        if (id === "save_pose_graph") return serviceActive("slam_toolbox")
+        if (id === "save_pose_graph") return serviceActive("slam_toolbox") || serviceActive("explore")
         if (id === "save_pbstream") return serviceActive("cartographer")
-        if (id === "save_map") return serviceActive("gmapping") || serviceActive("cartographer") || serviceActive("slam_toolbox") || serviceActive("rtabmap")
+        if (id === "save_map") return serviceActive("gmapping") || serviceActive("cartographer") || serviceActive("slam_toolbox") || serviceActive("rtabmap") || serviceActive("explore")
         return true
     }
     function openMode(title, ids) {
@@ -571,7 +571,7 @@ ApplicationWindow {
             RowLayout { anchors.fill: parent; anchors.leftMargin: 26; anchors.rightMargin: 18
                 Column { Layout.fillWidth: true
                     Label { text: app.selectedModeTitle + " OPTIONS"; color: "#e0f4ff"; font.pixelSize: 27; font.bold: true }
-                    Label { text: app.selectedModeTitle === "MAPPING" ? "Start one mapper, drive the robot, then save the live map" : app.selectedModeTitle === "EXPLORE" ? "Autonomously maps the house · Nav2 avoids obstacles with lidar + depth camera · stops itself when fully explored" : "Localize first · then choose ONE target or build a MULTI-STOP route · drag on the map to set heading"; color: "#83abc3"; font.pixelSize: 13 }
+                    Label { text: app.selectedModeTitle === "MAPPING" ? "Start one mapper, drive the robot, then save the live map" : app.selectedModeTitle === "EXPLORE" ? "Autonomously maps the house · Nav2 avoids obstacles with lidar + depth camera · stops itself when fully explored · save or stop anytime" : "Localize first · then choose ONE target or build a MULTI-STOP route · drag on the map to set heading"; color: "#83abc3"; font.pixelSize: 13 }
                     Label { visible: text.length > 0; text: app.notice; color: app.cyan; font.pixelSize: 12; font.bold: true }
                 }
                 Button { text: "×"; width: 54; height: 50; onClicked: modeDetail.close()
