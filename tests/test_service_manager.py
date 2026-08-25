@@ -89,6 +89,37 @@ class ServiceCatalogTests(unittest.TestCase):
             self.assertIn("topic pub -r 20", command)
             self.assertNotIn("--once", command)
 
+    def test_save_and_stop_explore_always_stops_after_save_attempts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory) / "state")
+            prefix = Path(directory) / "map/latest"
+            prefix.parent.mkdir(parents=True)
+            prefix.with_suffix(".yaml").write_text("image: latest.pgm\n")
+            prefix.with_suffix(".pgm").write_bytes(b"P5\n1 1\n255\n\x00")
+            completed = mock.Mock(returncode=0, stdout="success", stderr="")
+            with mock.patch.object(service_manager, "MAP_PREFIX", prefix), \
+                 mock.patch.object(manager, "status", return_value={"state": "running"}), \
+                 mock.patch.object(manager, "stop", return_value={"state": "stopped"}) as stop, \
+                 mock.patch("service_manager.subprocess.run", return_value=completed) as run:
+                result = manager.save_and_stop_explore()
+            self.assertEqual("stopped", result["state"])
+            self.assertEqual([], result["errors"])
+            self.assertEqual(2, run.call_count)
+            stop.assert_called_once_with("explore")
+
+    def test_save_and_stop_explore_stops_when_save_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory) / "state")
+            failed = mock.Mock(returncode=1, stdout="", stderr="save failed")
+            with mock.patch.object(service_manager, "MAP_PREFIX", Path(directory) / "map/latest"), \
+                 mock.patch.object(manager, "status", return_value={"state": "running"}), \
+                 mock.patch.object(manager, "stop", return_value={"state": "stopped"}) as stop, \
+                 mock.patch("service_manager.subprocess.run", return_value=failed):
+                result = manager.save_and_stop_explore()
+            self.assertEqual("stopped", result["state"])
+            self.assertTrue(result["errors"])
+            stop.assert_called_once_with("explore")
+
     def test_mapping_and_navigation_conflicts_are_symmetric(self):
         exclusive = set(service_manager.MAPPERS + service_manager.LOCALIZERS)
         for service_id in exclusive:

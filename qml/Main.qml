@@ -90,7 +90,7 @@ ApplicationWindow {
         // quick, but wait long enough for service actions to report their real
         // result instead of showing a false timeout while Stop is succeeding.
         var navigationRequest = method === "POST" && path.indexOf("/api/navigation/") === 0
-        var serviceActionRequest = method === "POST" && (path.indexOf("/api/services/") === 0 || path === "/api/map/save")
+        var serviceActionRequest = method === "POST" && (path.indexOf("/api/services/") === 0 || path === "/api/map/save" || path === "/api/explore/save-stop")
         var stackActionRequest = method === "POST" && (path.indexOf("/api/service-profiles/") === 0 || path.indexOf("/api/service-stack/") === 0)
         xhr.timeout = stackActionRequest ? 120000 : navigationRequest ? 25000 : serviceActionRequest ? 15000 : 4000
         if (body !== undefined) xhr.setRequestHeader("Content-Type", "application/json")
@@ -229,6 +229,20 @@ ApplicationWindow {
             mapSaveSucceeded = !error
             mapSaveMessage = error ? ("Save failed · " + error) : ("Saved · " + ((data || {}).yaml || "~/map/latest.yaml"))
             notice = mapSaveMessage
+        })
+    }
+    function saveAndStopExplore() {
+        if (mapSaveBusy) return
+        mapSaveBusy = true
+        mapSaveSucceeded = false
+        mapSaveMessage = "Saving map and pose graph, then stopping…"
+        request("/api/explore/save-stop", "POST", {}, function(data, error) {
+            mapSaveBusy = false
+            var errors = (data || {}).errors || []
+            mapSaveSucceeded = !error && errors.length === 0
+            mapSaveMessage = error ? ("Save & Stop failed · " + error) : errors.length ? ("Stopped with save warning · " + errors[0]) : ("Saved and stopped · " + ((data || {}).yaml || "~/map/latest.yaml"))
+            notice = mapSaveMessage
+            refreshServices()
         })
     }
     function navigationPose(normalizedX, normalizedY, headingX, headingY) {
@@ -635,8 +649,13 @@ ApplicationWindow {
                             Text { width: parent.width; text: exploreStatus.exploration.reason || "Exploration status unavailable"; color: "#a7c5d7"; font.pixelSize: 11; elide: Text.ElideRight }
                         }
                         Column { spacing: 5
+                            Text { text: "AREA  " + Number(exploreStatus.exploration.mapped_free_area_m2 || 0).toFixed(1) + " m²"; color: "#d8effb"; font.pixelSize: 11; font.bold: true }
                             Text { text: "GOALS  " + String(exploreStatus.exploration.goals_reached || 0); color: "#d8effb"; font.pixelSize: 11; font.bold: true }
                             Text { text: "FRONTIERS  " + String(exploreStatus.exploration.meaningful_frontiers || 0); color: "#d8effb"; font.pixelSize: 11; font.bold: true }
+                        }
+                        Button { Layout.preferredWidth: 126; Layout.preferredHeight: 44; enabled: app.serviceActive("explore") && !app.mapSaveBusy; text: app.mapSaveBusy ? "SAVING…" : "■ SAVE & STOP"; onClicked: app.saveAndStopExplore()
+                            contentItem: Text { text: parent.text; color: parent.enabled ? "#d8f4e6" : "#607786"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            background: Rectangle { radius: 6; color: "#10402f"; border.color: parent.enabled ? app.mint : "#405464" }
                         }
                     }
                 }

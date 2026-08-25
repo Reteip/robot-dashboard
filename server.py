@@ -2019,7 +2019,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
-        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route in ("/api/service-stack/stop", "/api/network/modes"):
+        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route in ("/api/service-stack/stop", "/api/network/modes", "/api/explore/save-stop"):
             if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
                 self.send_error(415, "Service controls require application/json")
                 return
@@ -2027,6 +2027,7 @@ class Handler(BaseHTTPRequestHandler):
             manager_path = manager_path.replace("/api/service-profiles", "/v1/profiles", 1)
             manager_path = manager_path.replace("/api/service-stack", "/v1/stack", 1)
             manager_path = manager_path.replace("/api/network/modes", "/v1/network/modes", 1)
+            manager_path = manager_path.replace("/api/explore", "/v1/explore", 1)
             length = min(int(self.headers.get("Content-Length", "0")), 4096)
             self.proxy_service_manager("POST", manager_path, self.rfile.read(length))
             return

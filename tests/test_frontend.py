@@ -141,8 +141,12 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn('visible: app.selectedModeTitle === "EXPLORE"', main)
         self.assertIn('Timer { interval: 500; running: exploreCamera.visible', main)
         self.assertIn('app.value("telemetry.explore", ({})', main)
+        self.assertIn('text: "AREA  "', main)
         self.assertIn('text: "GOALS  "', main)
         self.assertIn('text: "FRONTIERS  "', main)
+        self.assertIn('function saveAndStopExplore()', main)
+        self.assertIn('request("/api/explore/save-stop"', main)
+        self.assertIn('"■ SAVE & STOP"', main)
 
     def test_status_and_digital_twin_use_live_telemetry(self):
         status = self.source("StatusView.qml")

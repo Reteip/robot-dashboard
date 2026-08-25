@@ -716,6 +716,50 @@ class ServiceManager:
             return self.start(service_id)
         raise ValueError(action)
 
+    def save_and_stop_explore(self) -> dict[str, object]:
+        state = self.status("explore", set())["state"]
+        if state not in ("running", "external", "degraded", "starting"):
+            raise RuntimeError("Autonomous Explore is not active")
+        MAP_PREFIX.parent.mkdir(parents=True, exist_ok=True)
+        errors: list[str] = []
+        saved: list[str] = []
+        try:
+            map_result = subprocess.run(
+                [
+                    "/usr/bin/bash", "-lc", ROS_PREFIX +
+                    f"ros2 run nav2_map_server map_saver_cli -f '{MAP_PREFIX}' --free 0.196 --occ 0.65",
+                ],
+                cwd=str(ROOT), capture_output=True, text=True, timeout=25, check=False,
+            )
+            map_paths = (MAP_PREFIX.with_suffix(".yaml"), MAP_PREFIX.with_suffix(".pgm"))
+            if map_result.returncode == 0 and all(path.is_file() for path in map_paths):
+                saved.extend(str(path) for path in map_paths)
+            else:
+                errors.append((map_result.stderr or map_result.stdout or "Map files were not created").strip())
+
+            graph_result = subprocess.run(
+                [
+                    "/usr/bin/bash", "-lc", ROS_PREFIX +
+                    "ros2 service call /slam_toolbox/serialize_map "
+                    f"slam_toolbox/srv/SerializePoseGraph \"{{filename: '{MAP_PREFIX}'}}\"",
+                ],
+                cwd=str(ROOT), capture_output=True, text=True, timeout=25, check=False,
+            )
+            if graph_result.returncode == 0:
+                saved.append(str(MAP_PREFIX.with_suffix(".posegraph")))
+            else:
+                errors.append((graph_result.stderr or graph_result.stdout or "Pose graph save failed").strip())
+        except (OSError, subprocess.TimeoutExpired) as error:
+            errors.append(str(error))
+        finally:
+            stopped = self.stop("explore")
+        return {
+            "state": stopped["state"],
+            "saved": saved,
+            "errors": errors,
+            "yaml": str(MAP_PREFIX.with_suffix(".yaml")),
+        }
+
     def set_autostart(self, service_id: str, enabled: bool) -> dict[str, object]:
         if service_id not in CATALOG: raise KeyError(service_id)
         if enabled: self.autostart.add(service_id)
@@ -791,6 +835,7 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["v1", "network", "modes"]: return self._json(200, MANAGER.set_network_mode(str(body.get("adapter", "")), str(body.get("mode", ""))))
             if parts == ["v1", "profiles", "standard", "start"]: return self._json(200, MANAGER.start_profile("standard"))
             if parts == ["v1", "stack", "stop"] and body.get("confirm") is True: return self._json(200, MANAGER.stop_stack())
+            if parts == ["v1", "explore", "save-stop"]: return self._json(200, MANAGER.save_and_stop_explore())
             self._json(404, {"error": "Not found"})
         except (KeyError, ValueError, json.JSONDecodeError) as error: self._json(400, {"error": str(error)})
         except RuntimeError as error: self._json(409, {"error": str(error)})
