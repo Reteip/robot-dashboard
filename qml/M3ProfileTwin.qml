@@ -62,7 +62,8 @@ Item {
             Behavior on rotation { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
             M3ArmLink { length: twin.px(.090); linkWidth: twin.px(.040) }
             Item {
-                y: -twin.px(.090); rotation: 180 - twin.j3
+                // J3 also reads 90° when straight in line with the upper arm; lower values fold the elbow forward.
+                y: -twin.px(.090); rotation: twin.j3 - 90
                 Behavior on rotation { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 M3ArmLink { length: twin.px(.090); linkWidth: twin.px(.037) }
                 Item {
