@@ -57,7 +57,8 @@ Item {
         Text { x: twin.px(.024); y: -twin.px(.044); text: "J1 " + Math.round(twin.j1) + "°"; color: twin.cyan; font.pixelSize: 8; font.bold: true }
         M3ArmLink { length: twin.px(.055); linkWidth: twin.px(.034); railColor: "#c7c2bb" }
         Item {
-            y: -twin.px(.055); rotation: twin.j2 - 180
+            // J2 reads 90° when the link stands fully vertical; higher values lean it back.
+            y: -twin.px(.055); rotation: twin.j2 - 90
             Behavior on rotation { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
             M3ArmLink { length: twin.px(.090); linkWidth: twin.px(.040) }
             Item {
