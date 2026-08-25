@@ -23,6 +23,7 @@ Item {
     readonly property var systemIds: ["telemetry", "dashboard_api", "kiosk", "audio"]
     readonly property var mappingIds: ["gmapping", "cartographer", "slam_toolbox", "rtabmap"]
     readonly property var navigationIds: ["nav2", "cartographer_localization"]
+    readonly property var exploreIds: ["explore"]
     readonly property var mappingActionIds: ["save_map", "save_pose_graph", "save_pbstream"]
     readonly property var standardIds: coreIds.concat(aiIds).concat(["audio"])
     readonly property var iconMap: ({controller:"↔", base:"◉", odometry:"⌁", robot_model:"TF", arm:"⌁", remote_control:"⌁", keyboard_control:"⌨", mcp:"M", vision:"◎", arm_intelligence:"IK", asr:"≈", openclaw_gateway:"OC", openclaw_bridge:"↔", telemetry:"▥", dashboard_api:"API", kiosk:"▣", audio:"♪"})
@@ -106,12 +107,14 @@ Item {
                             ["◉", "STANDARD", ["controller", "base"], "controller", "Base robot services"],
                             ["▦", "MAPPING", root.mappingIds, "slam_toolbox", root.modeDetail(root.mappingIds)],
                             ["➤", "NAVIGATION", root.navigationIds, "nav2", root.modeDetail(root.navigationIds)],
+                            ["✺", "EXPLORE", root.exploreIds, "explore", root.modeDetail(root.exploreIds)],
                             ["◇", "ROAD NETWORK", ["road_network"], "road_network", root.modeDetail(["road_network"])]
                         ]
                             delegate: Rectangle { width: parent.width; height: 54; radius: 9; color: "#091c2b"; border.color: root.color(root.modeState(modelData[2])); property var target: root.byId(modelData[3])
                                 MouseArea { anchors.fill: parent; z: 0; cursorShape: Qt.PointingHandCursor; onClicked: {
                                     if (modelData[1] === "MAPPING") root.openMode("MAPPING", root.mappingIds.concat(root.mappingActionIds))
                                     else if (modelData[1] === "NAVIGATION") root.openMode("NAVIGATION", root.navigationIds)
+                                    else if (modelData[1] === "EXPLORE") root.openMode("EXPLORE", root.exploreIds)
                                     else if (target) root.openService(target)
                                 } }
                                 Text { x: 11; anchors.verticalCenter: parent.verticalCenter; text: modelData[0]; color: "#78c8fb"; font.pixelSize: 20; font.bold: true }
@@ -120,11 +123,12 @@ Item {
                                     Text { text: modelData[4]; color: "#7899ae"; font.pixelSize: 10; width: parent.width; elide: Text.ElideRight }
                                 }
                                 Button { z: 1; anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; width: 105; height: 38; enabled: target && !(modelData[1] === "STANDARD" && root.standardStartBusy) && !["starting", "stopping", "unavailable"].includes(target.state)
-                                    text: modelData[1] === "STANDARD" && root.standardStartBusy ? "WORKING…" : ((modelData[1] === "MAPPING" || modelData[1] === "NAVIGATION") ? "SELECT" : (modelData[1] === "STANDARD" && root.standardActive() ? "RESTART" : (root.modeState(modelData[2]) === "stopped" ? "START" : String(root.modeState(modelData[2])).toUpperCase())))
+                                    text: modelData[1] === "STANDARD" && root.standardStartBusy ? "WORKING…" : ((modelData[1] === "MAPPING" || modelData[1] === "NAVIGATION" || modelData[1] === "EXPLORE") ? "SELECT" : (modelData[1] === "STANDARD" && root.standardActive() ? "RESTART" : (root.modeState(modelData[2]) === "stopped" ? "START" : String(root.modeState(modelData[2])).toUpperCase())))
                                     onClicked: {
                                         if (modelData[1] === "STANDARD") root.standardActive() ? root.restartStandard() : root.startStandard()
                                         else if (modelData[1] === "MAPPING") root.openMode("MAPPING", root.mappingIds.concat(root.mappingActionIds))
                                         else if (modelData[1] === "NAVIGATION") root.openMode("NAVIGATION", root.navigationIds)
+                                        else if (modelData[1] === "EXPLORE") root.openMode("EXPLORE", root.exploreIds)
                                         else if (target) root.serviceAction(target.id, root.worst(modelData[2]) === "stopped" ? "start" : "stop")
                                     }
                                     contentItem: Text { text: parent.text; color: parent.enabled ? root.color(root.modeState(modelData[2])) : "#637b8a"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }

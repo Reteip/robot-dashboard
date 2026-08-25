@@ -73,7 +73,7 @@ class ServiceDefinition:
     health_max_age: int = 0
 
 
-MAPPERS = ("gmapping", "cartographer", "slam_toolbox", "rtabmap")
+MAPPERS = ("gmapping", "cartographer", "slam_toolbox", "rtabmap", "explore")
 LOCALIZERS = ("nav2", "cartographer_localization", "road_network")
 REQUIRED_PACKAGES = {
     "camera": ("m3pro_bringup",), "lidar": ("m3pro_bringup",),
@@ -86,6 +86,7 @@ REQUIRED_PACKAGES = {
     "gmapping": ("slam_gmapping",), "cartographer": ("slam_mapping", "cartographer_ros"),
     "slam_toolbox": ("slam_mapping",), "rtabmap": ("rtabmap_launch",),
     "nav2": ("M3Pro_navigation",), "cartographer_localization": ("M3Pro_navigation", "cartographer_ros"),
+    "explore": ("explore_frontier", "slam_mapping", "M3Pro_navigation"),
     "save_map": ("nav2_map_server",), "save_pose_graph": ("slam_mapping",),
     "remote_control": ("yahboomcar_ctrl",), "keyboard_control": ("yahboomcar_ctrl",),
 }
@@ -107,6 +108,7 @@ HEALTH_TOPICS = {
     "telemetry": ("/rosout",),
     "gmapping": ("/map",), "cartographer": ("/map",), "slam_toolbox": ("/map",),
     "nav2": ("/plan", "/cmd_vel"), "road_network": ("/road_net_nav",),
+    "explore": ("/map", "/plan", "/cmd_vel"),
 }
 
 
@@ -236,6 +238,7 @@ def service_catalog() -> dict[str, ServiceDefinition]:
         ServiceDefinition("cartographer", "Cartographer", "mapping", "2D graph-based mapping", ROS_PREFIX + "exec ros2 launch slam_mapping cartographer.launch.py", "ros2 launch slam_mapping cartographer.launch.py", ("/cartographer_node",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "cartographer"), True, {"output": "raster map · pbstream"}),
         ServiceDefinition("slam_toolbox", "Slam Toolbox", "mapping", "Online asynchronous 2D mapping", ROS_PREFIX + "exec ros2 launch slam_mapping online_async_launch.py", "ros2 launch slam_mapping online_async_launch.py", ("/slam_toolbox",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "slam_toolbox"), True, {"output": "raster map · pose graph"}),
         ServiceDefinition("rtabmap", "RTAB-Map", "mapping", "RGB-D mapping and localization", ROS_PREFIX + "exec ros2 launch rtabmap_launch rtabmap.launch.py rgb_topic:=/camera/color/image_raw depth_topic:=/camera/depth/image_raw camera_info_topic:=/camera/color/camera_info odom_topic:=/odom", "ros2 launch rtabmap_launch rtabmap.launch.py", (), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "rtabmap"), True, {"output": "~/.ros/rtabmap.db"}),
+        ServiceDefinition("explore", "Autonomous Explore", "mapping", "Drives the house autonomously to build a full map, avoiding obstacles with lidar + depth camera", ROS_PREFIX + "exec ros2 launch explore_frontier explore.launch.py", "ros2 launch explore_frontier explore.launch.py", ("/frontier_explorer", "/bt_navigator", "/controller_server", "/slam_toolbox"), ("controller", "base", "odometry", "model_tf"), tuple(x for x in MAPPERS + LOCALIZERS if x != "explore"), True, {"mapper": "Slam Toolbox", "planning": "Nav2 frontier goals", "obstacle avoidance": "lidar (/scan) + depth camera (/camera/depth/points)", "stops when": "no reachable frontiers remain", "output": f"{MAP_PREFIX}.yaml · latest.pgm (auto-saved on completion)"}),
         ServiceDefinition("nav2", "Navigation", "mode", "Nav2 targets and ordered waypoints with AMCL on the latest saved map", ROS_PREFIX + f"exec ros2 launch M3Pro_navigation navigation2.launch.py map:={MAP_PREFIX}.yaml use_composition:=False", rf"ros2 launch M3Pro_navigation navigation2.launch.py.*map:={re.escape(str(MAP_PREFIX))}\.yaml.*use_composition:=False", ("/bt_navigator", "/controller_server", "/waypoint_follower", "/amcl", "/map_server"), ("controller", "base", "odometry", "model_tf"), tuple(MAPPERS + ("cartographer_localization", "road_network", "remote_control", "keyboard_control")), True, {"localization": "AMCL", "map": f"{MAP_PREFIX}.yaml", "targets": "Single goal · ordered waypoint route", "process model": "Separate lifecycle nodes", "safety": "Stops manual control and mapping before launch"}),
         ServiceDefinition("cartographer_localization", "Rapid Relocalization", "mode", "Cartographer pbstream localization", ROS_PREFIX + "exec ros2 launch M3Pro_navigation cartographer_localization.launch.py", "ros2 launch M3Pro_navigation cartographer_localization.launch.py", ("/cartographer_node",), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "road_network", "remote_control", "keyboard_control")), True, {"map": "pbstream"}),
         ServiceDefinition("road_network", "Road Network", "mode", "Docker road-network navigation stack", f"{ROADNET} start; exec sleep infinity", "docker.*roadnet|roadnet_nav2.launch.py", (), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "cartographer_localization", "remote_control", "keyboard_control")), True, {"container": "roadnet", "map": "map.yaml · map.geojson"}, f"{ROADNET} off"),
@@ -278,6 +281,45 @@ class ServiceManager:
         self.processes: dict[str, subprocess.Popen[str]] = {}
         self.failures: dict[str, int] = {}
         self.autostart = self._load_autostart()
+        self._crash_restarts: dict[str, int] = {}
+
+    # Autostart only launches each service once at manager startup (see
+    # main()). A service that crashes afterwards - e.g. asr_detect/
+    # openclaw_bridge dying on a transient ALSA/PortAudio error while
+    # PulseAudio settles at boot - stays dead until someone opens the
+    # dashboard and restarts it by hand. Watch autostart services and
+    # respawn ones that land in the "failed" state, with a capped retry
+    # count so a persistently broken service doesn't crash-loop forever.
+    # Motion-critical services are deliberately excluded: an unattended
+    # respawn of an arm/base control node is a safety decision, not a
+    # convenience one, and should stay a manual action from the dashboard.
+    _WATCHDOG_INTERVAL_SECONDS = 10
+    _WATCHDOG_MAX_RESTARTS = 5
+
+    def _watchdog_loop(self) -> None:
+        while True:
+            time.sleep(self._WATCHDOG_INTERVAL_SECONDS)
+            with self.lock:
+                candidates = list(self.autostart)
+            for service_id in candidates:
+                definition = CATALOG.get(service_id)
+                if definition is None or definition.motion_critical or definition.children:
+                    continue
+                try:
+                    state = self.status(service_id, set())["state"]
+                except Exception:
+                    continue
+                if state != "failed":
+                    self._crash_restarts.pop(service_id, None)
+                    continue
+                attempts = self._crash_restarts.get(service_id, 0)
+                if attempts >= self._WATCHDOG_MAX_RESTARTS:
+                    continue
+                self._crash_restarts[service_id] = attempts + 1
+                try:
+                    self.start(service_id)
+                except RuntimeError:
+                    pass
 
     @staticmethod
     def network_modes() -> dict[str, object]:
@@ -737,6 +779,7 @@ def main() -> None:
     for service_id in ordered_autostart:
         try: MANAGER.start(service_id)
         except RuntimeError: pass
+    threading.Thread(target=MANAGER._watchdog_loop, name="service-crash-watchdog", daemon=True).start()
     server.serve_forever()
 
 

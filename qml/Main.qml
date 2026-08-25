@@ -568,7 +568,7 @@ ApplicationWindow {
             RowLayout { anchors.fill: parent; anchors.leftMargin: 26; anchors.rightMargin: 18
                 Column { Layout.fillWidth: true
                     Label { text: app.selectedModeTitle + " OPTIONS"; color: "#e0f4ff"; font.pixelSize: 27; font.bold: true }
-                    Label { text: app.selectedModeTitle === "MAPPING" ? "Start one mapper, drive the robot, then save the live map" : "Localize first · then choose ONE target or build a MULTI-STOP route · drag on the map to set heading"; color: "#83abc3"; font.pixelSize: 13 }
+                    Label { text: app.selectedModeTitle === "MAPPING" ? "Start one mapper, drive the robot, then save the live map" : app.selectedModeTitle === "EXPLORE" ? "Autonomously maps the house · Nav2 avoids obstacles with lidar + depth camera · stops itself when fully explored" : "Localize first · then choose ONE target or build a MULTI-STOP route · drag on the map to set heading"; color: "#83abc3"; font.pixelSize: 13 }
                 }
                 Button { text: "×"; width: 54; height: 50; onClicked: modeDetail.close()
                     contentItem: Label { text: parent.text; color: "#b7d9ef"; font.pixelSize: 30; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
@@ -578,8 +578,8 @@ ApplicationWindow {
         }
         contentItem: RowLayout { spacing: 14
             MapView {
-                visible: app.selectedModeTitle === "MAPPING" || app.selectedModeTitle === "NAVIGATION"
-                Layout.preferredWidth: app.selectedModeTitle === "NAVIGATION" ? 1080 : 700; Layout.fillHeight: true
+                visible: app.selectedModeTitle === "MAPPING" || app.selectedModeTitle === "NAVIGATION" || app.selectedModeTitle === "EXPLORE"
+                Layout.preferredWidth: app.selectedModeTitle === "NAVIGATION" || app.selectedModeTitle === "EXPLORE" ? 1080 : 700; Layout.fillHeight: true
                 map: app.value("telemetry.map", ({})); accent: app.mint
                 saving: app.mapSaveBusy; saveSucceeded: app.mapSaveSucceeded; saveMessage: app.mapSaveMessage
                 navigationMode: app.selectedModeTitle === "NAVIGATION"; placementMode: app.navigationPlacement; navigationMessage: app.navigationMessage
