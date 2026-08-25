@@ -204,7 +204,7 @@ GRAPH = RosGraphMonitor()
 
 def service_catalog() -> dict[str, ServiceDefinition]:
     items = [
-        ServiceDefinition("controller", "Controller Link", "core", "micro-ROS serial link to the M3 controller", f"source /opt/ros/humble/setup.bash; source {MICROROS_WS}/install/setup.bash; until [[ -r /dev/myserial && -w /dev/myserial ]]; do echo \"Waiting for /dev/myserial...\"; sleep 2; done; exec ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/myserial -b 2000000 -v4", "micro_ros_agent.*--dev /dev/myserial", ("/YB_Node",), detail={"device": "/dev/myserial", "topics": "/battery · /imu · /cmd_vel"}),
+        ServiceDefinition("controller", "Controller Link", "core", "micro-ROS serial link to the M3 controller", f"source /opt/ros/humble/setup.bash; source {MICROROS_WS}/install/setup.bash; until [[ -r /dev/myserial && -w /dev/myserial ]]; do echo \"Waiting for /dev/myserial...\"; sleep 2; done; exec ros2 run micro_ros_agent micro_ros_agent serial --dev /dev/myserial -b 2000000 -v4", "micro_ros_agent.*--dev /dev/myserial", ("/YB_Node",), motion_critical=True, detail={"device": "/dev/myserial", "topics": "/battery · /imu · /cmd_vel"}),
         ServiceDefinition("base", "Camera & LiDAR", "core", "Orbbec camera and dual LiDAR fusion", dependencies=("controller",), motion_critical=True, detail={"camera": "Orbbec Dabai DCW2", "lidar": "Dual TOF LiDAR"}, children=("camera", "lidar")),
         ServiceDefinition("camera", "Orbbec Camera", "core_child", "RGB-D color, depth and camera calibration streams", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=true lidar:=false odometry:=false model_tf:=false arm:=false apriltag:=false", "car_base.launch.py.*camera:=true lidar:=false", ("/camera/camera",), ("controller",), detail={"device": "Orbbec Dabai DCW2", "topics": "/camera/color/image_raw · /camera/depth/image_raw"}),
         ServiceDefinition("lidar", "Dual LiDAR", "core_child", "Front/rear TOF LiDAR drivers, merge and filtering", ROS_PREFIX + "exec ros2 launch m3pro_bringup car_base.launch.py camera:=false lidar:=true odometry:=false model_tf:=false arm:=false apriltag:=false", "car_base.launch.py.*camera:=false lidar:=true", ("/laserscan_multi_merger", "/laser_filter_node"), ("controller",), motion_critical=True, detail={"sensor": "Dual TOF LiDAR", "topics": "/scan · /scan_multi"}),
@@ -282,6 +282,8 @@ class ServiceManager:
         self.failures: dict[str, int] = {}
         self.autostart = self._load_autostart()
         self._crash_restarts: dict[str, int] = {}
+        self._clock_wall = time.time()
+        self._clock_monotonic = time.monotonic()
 
     # Autostart only launches each service once at manager startup (see
     # main()). A service that crashes afterwards - e.g. asr_detect/
@@ -295,10 +297,36 @@ class ServiceManager:
     # convenience one, and should stay a manual action from the dashboard.
     _WATCHDOG_INTERVAL_SECONDS = 10
     _WATCHDOG_MAX_RESTARTS = 5
+    _CLOCK_JUMP_SECONDS = 2.0
+
+    @staticmethod
+    def _clock_jump(previous_wall: float, previous_monotonic: float, wall: float, monotonic: float) -> float:
+        return abs((wall - previous_wall) - (monotonic - previous_monotonic))
+
+    def _recover_controller_clock(self, jump_seconds: float) -> None:
+        try:
+            state = self.status("controller", set())["state"]
+        except Exception:
+            return
+        if state not in ("running", "external", "degraded"):
+            return
+        print(f"Host clock changed by {jump_seconds:.1f}s; safely reconnecting micro-ROS time sync.", flush=True)
+        try:
+            self.stop("controller")
+            self.start("controller")
+        except RuntimeError as error:
+            print(f"Could not reconnect controller after clock change: {error}", flush=True)
 
     def _watchdog_loop(self) -> None:
         while True:
             time.sleep(self._WATCHDOG_INTERVAL_SECONDS)
+            wall = time.time()
+            monotonic = time.monotonic()
+            jump_seconds = self._clock_jump(self._clock_wall, self._clock_monotonic, wall, monotonic)
+            self._clock_wall = wall
+            self._clock_monotonic = monotonic
+            if jump_seconds >= self._CLOCK_JUMP_SECONDS:
+                self._recover_controller_clock(jump_seconds)
             with self.lock:
                 candidates = list(self.autostart)
             for service_id in candidates:
@@ -544,7 +572,7 @@ class ServiceManager:
 
     def _safe_zero_motion(self) -> None:
         try:
-            subprocess.run(["bash", "-lc", ROS_PREFIX + "timeout 2 ros2 topic pub --once /cmd_vel geometry_msgs/msg/Twist '{}' >/dev/null 2>&1"], timeout=3, check=False)
+            subprocess.run(["bash", "-lc", ROS_PREFIX + "timeout 2 ros2 topic pub -r 20 /cmd_vel geometry_msgs/msg/Twist '{}' >/dev/null 2>&1"], timeout=3, check=False)
         except (OSError, subprocess.TimeoutExpired):
             pass
 

@@ -42,6 +42,7 @@ class ServiceCatalogTests(unittest.TestCase):
         )
 
     def test_manual_control_interfaces_are_safe_and_exclusive(self):
+        self.assertTrue(service_manager.CATALOG["controller"].motion_critical)
         remote = service_manager.CATALOG["remote_control"]
         keyboard = service_manager.CATALOG["keyboard_control"]
         self.assertTrue(remote.motion_critical)
@@ -67,6 +68,23 @@ class ServiceCatalogTests(unittest.TestCase):
                 manager.start("remote_control")
 
             stop.assert_called_once_with("keyboard_control")
+
+    def test_clock_jump_reconnects_controller_and_zero_motion_is_burst(self):
+        self.assertEqual(0.0, service_manager.ServiceManager._clock_jump(100.0, 50.0, 110.0, 60.0))
+        self.assertEqual(12.0, service_manager.ServiceManager._clock_jump(100.0, 50.0, 122.0, 60.0))
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+            with mock.patch.object(manager, "status", return_value={"state": "running"}), \
+                 mock.patch.object(manager, "stop") as stop, \
+                 mock.patch.object(manager, "start") as start:
+                manager._recover_controller_clock(12.0)
+            stop.assert_called_once_with("controller")
+            start.assert_called_once_with("controller")
+            with mock.patch("service_manager.subprocess.run") as run:
+                manager._safe_zero_motion()
+            command = run.call_args.args[0][-1]
+            self.assertIn("topic pub -r 20", command)
+            self.assertNotIn("--once", command)
 
     def test_mapping_and_navigation_conflicts_are_symmetric(self):
         exclusive = set(service_manager.MAPPERS + service_manager.LOCALIZERS)
