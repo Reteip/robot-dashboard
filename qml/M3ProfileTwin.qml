@@ -67,8 +67,8 @@ Item {
                 Behavior on rotation { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 M3ArmLink { length: twin.px(.090); linkWidth: twin.px(.037) }
                 Item {
-                    // Unlike J2/J3, J4 reads 0° when straight in line with the forearm.
-                    y: -twin.px(.090); rotation: twin.j4
+                    // Same 90 deg-straight convention as J2/J3: higher values fold the wrist forward.
+                    y: -twin.px(.090); rotation: twin.j4 - 90
                     Behavior on rotation { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                     M3ArmLink { length: twin.px(.073); linkWidth: twin.px(.034) }
                     Rectangle { x: -twin.px(.040); y: -twin.px(.065); width: twin.px(.080); height: twin.px(.031); radius: twin.px(.008); color: "#171d20"; border.color: "#778386"; border.width: 1 }
