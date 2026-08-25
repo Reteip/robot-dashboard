@@ -37,6 +37,7 @@ class ServiceCatalogTests(unittest.TestCase):
         self.assertIn("model_tf", service_manager.CATALOG["nav2"].dependencies)
         self.assertIn("/explore/status", service_manager.HEALTH_TOPICS["explore"])
         self.assertIn("/camera/depth/points", service_manager.HEALTH_TOPICS["explore"])
+        self.assertIn("/collision_monitor", service_manager.CATALOG["explore"].nodes)
         self.assertIn("cartographer_ros", service_manager.REQUIRED_PACKAGES["cartographer_localization"])
         self.assertEqual(
             (str(service_manager.MAP_PREFIX.with_suffix(".yaml")), str(service_manager.MAP_PREFIX.with_suffix(".pgm"))),
