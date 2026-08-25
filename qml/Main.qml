@@ -623,6 +623,23 @@ ApplicationWindow {
                         Text { anchors.centerIn: parent; visible: !exploreCamera.camera.available; text: "Waiting for /camera/color/image_raw/compressed"; color: "#718fa2"; font.pixelSize: 12 }
                     }
                 }
+                Rectangle {
+                    id: exploreStatus
+                    visible: app.selectedModeTitle === "EXPLORE"
+                    Layout.fillWidth: true; Layout.preferredHeight: visible ? 100 : 0
+                    color: "#071925"; border.color: exploration.available ? app.mint : "#405464"; radius: 8
+                    property var exploration: app.value("telemetry.explore", ({}))
+                    RowLayout { anchors.fill: parent; anchors.margins: 12; spacing: 14
+                        Column { Layout.fillWidth: true; spacing: 6
+                            Text { text: String(exploreStatus.exploration.state || "STOPPED").replace(/_/g, " "); color: exploreStatus.exploration.available ? app.mint : "#7899ae"; font.pixelSize: 14; font.bold: true }
+                            Text { width: parent.width; text: exploreStatus.exploration.reason || "Exploration status unavailable"; color: "#a7c5d7"; font.pixelSize: 11; elide: Text.ElideRight }
+                        }
+                        Column { spacing: 5
+                            Text { text: "GOALS  " + String(exploreStatus.exploration.goals_reached || 0); color: "#d8effb"; font.pixelSize: 11; font.bold: true }
+                            Text { text: "FRONTIERS  " + String(exploreStatus.exploration.meaningful_frontiers || 0); color: "#d8effb"; font.pixelSize: 11; font.bold: true }
+                        }
+                    }
+                }
                 GridLayout { Layout.fillWidth: true; Layout.fillHeight: true; columns: 2; columnSpacing: 12; rowSpacing: 12
                     Repeater { model: app.selectedModeServices
                         delegate: Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 104; radius: 10; color: "#091d2e"; border.color: app.serviceColor(modelData.state)

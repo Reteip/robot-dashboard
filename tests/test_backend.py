@@ -21,6 +21,30 @@ class TelemetryMathTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             telemetry.jpeg_dimensions(b"not-jpeg")
 
+    def test_explore_status_is_parsed_into_live_telemetry(self):
+        class Collector:
+            data = {"explore": {"sequence": 2}}
+
+            def touch(self):
+                self.touched = True
+
+            def get_logger(self):
+                return mock.Mock()
+
+        collector = Collector()
+        message = telemetry.String(data=json.dumps({
+            "state": "VALIDATING",
+            "reason": "checking candidate paths",
+            "goals_reached": 3,
+            "meaningful_frontiers": 4,
+        }))
+
+        telemetry.TelemetryNode.on_explore_status(collector, message)
+
+        self.assertEqual("VALIDATING", collector.data["explore"]["state"])
+        self.assertEqual(3, collector.data["explore"]["sequence"])
+        self.assertTrue(collector.data["explore"]["available"])
+
     def test_camera_frame_cache_is_atomic_and_rate_limited(self):
         payload = b"\xff\xd8\xff\xc0\x00\x11\x08\x01\xe0\x02\x80\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00"
         message = telemetry.CompressedImage(data=payload)

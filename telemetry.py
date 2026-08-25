@@ -356,7 +356,7 @@ class TelemetryNode(Node):
     def __init__(self) -> None:
         super().__init__("m3_dashboard_telemetry")
         self.data: dict[str, object] = {
-            "collector_version": 13,
+            "collector_version": 14,
             "updated": 0,
             "joints": {"available": False, "values": []},
             "end_effector": {"available": False, "frame": "arm5"},
@@ -374,6 +374,11 @@ class TelemetryNode(Node):
             "camera": {
                 "available": False, "fresh": False,
                 "sequence": 0, "received": 0, "width": 0, "height": 0,
+            },
+            "explore": {
+                "available": False, "fresh": False, "state": "STOPPED",
+                "reason": "exploration is not running", "received": 0,
+                "goals_reached": 0, "meaningful_frontiers": 0,
             },
             "display_activity": {"active": False, "kind": "idle", "sequence": 0, "started": 0},
             "light": {
@@ -437,6 +442,12 @@ class TelemetryNode(Node):
         self.create_subscription(String, "/voice_speech", self.on_speech, 10)
         self.create_subscription(String, "/voice_state", self.on_voice_state, 10)
         self.create_subscription(String, "/robot_mood", self.on_mood, 10)
+        explore_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST, depth=1,
+            reliability=ReliabilityPolicy.RELIABLE,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+        )
+        self.create_subscription(String, "/explore/status", self.on_explore_status, explore_qos)
         self.create_subscription(Log, "/rosout", self.on_rosout, 50)
         tracking_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST, depth=1,
@@ -985,6 +996,25 @@ class TelemetryNode(Node):
             TelemetryNode.set_activity(self, *cue, now=now)
         self.touch()
 
+    def on_explore_status(self, message: String) -> None:
+        try:
+            payload = json.loads(message.data)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            self.get_logger().warning("Ignoring invalid /explore/status JSON")
+            return
+        if not isinstance(payload, dict):
+            return
+        previous = self.data.get("explore", {})
+        sequence = int(previous.get("sequence", 0)) + 1 if isinstance(previous, dict) else 1
+        self.data["explore"] = {
+            **payload,
+            "available": True,
+            "fresh": True,
+            "sequence": sequence,
+            "received": round(time.time(), 3),
+        }
+        self.touch()
+
     def on_voice_state(self, message: String) -> None:
         state = message.data.strip().lower()
         if state not in {"idle", "listening", "processing", "speaking"}:
@@ -1138,6 +1168,12 @@ class TelemetryNode(Node):
         )
         camera["available"] = bool(camera.get("fresh") and CAMERA_IMAGE.is_file())
         self.data["camera"] = camera
+        explore = dict(self.data.get("explore", {}))
+        explore["fresh"] = bool(
+            explore.get("received") and now - float(explore.get("received", 0)) <= 10.0
+        )
+        explore["available"] = bool(explore.get("fresh"))
+        self.data["explore"] = explore
         activity = self._display_activity(now)
         previous_display = self.data.get("display_activity", {})
         changed = bool(activity["active"]) != bool(previous_display.get("active")) or (

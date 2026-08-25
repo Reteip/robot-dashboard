@@ -35,6 +35,8 @@ class ServiceCatalogTests(unittest.TestCase):
         self.assertIn(f"map:={service_manager.MAP_PREFIX}.yaml", service_manager.CATALOG["nav2"].command)
         self.assertIn("use_composition:=False", service_manager.CATALOG["nav2"].command)
         self.assertIn("model_tf", service_manager.CATALOG["nav2"].dependencies)
+        self.assertIn("/explore/status", service_manager.HEALTH_TOPICS["explore"])
+        self.assertIn("/camera/depth/points", service_manager.HEALTH_TOPICS["explore"])
         self.assertIn("cartographer_ros", service_manager.REQUIRED_PACKAGES["cartographer_localization"])
         self.assertEqual(
             (str(service_manager.MAP_PREFIX.with_suffix(".yaml")), str(service_manager.MAP_PREFIX.with_suffix(".pgm"))),
