@@ -36,7 +36,7 @@ class ServiceCatalogTests(unittest.TestCase):
         self.assertIn("use_composition:=False", service_manager.CATALOG["nav2"].command)
         self.assertIn("model_tf", service_manager.CATALOG["nav2"].dependencies)
         self.assertIn("/explore/status", service_manager.HEALTH_TOPICS["explore"])
-        self.assertIn("/camera/depth/points", service_manager.HEALTH_TOPICS["explore"])
+        self.assertIn("/explore/depth_obstacles", service_manager.HEALTH_TOPICS["explore"])
         self.assertIn("/collision_monitor", service_manager.CATALOG["explore"].nodes)
         self.assertIn("cartographer_ros", service_manager.REQUIRED_PACKAGES["cartographer_localization"])
         self.assertEqual(

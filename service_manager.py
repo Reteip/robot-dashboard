@@ -110,7 +110,7 @@ HEALTH_TOPICS = {
     "telemetry": ("/rosout",),
     "gmapping": ("/map",), "cartographer": ("/map",), "slam_toolbox": ("/map",),
     "nav2": ("/plan", "/cmd_vel"), "road_network": ("/road_net_nav",),
-    "explore": ("/explore/status", "/map", "/scan", "/camera/depth/points", "/plan", "/cmd_vel"),
+    "explore": ("/explore/status", "/map", "/scan", "/explore/depth_obstacles", "/plan", "/cmd_vel"),
 }
 
 
