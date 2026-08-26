@@ -1,3 +1,4 @@
+import json
 import tempfile
 import time
 import unittest
@@ -97,14 +98,32 @@ class ServiceCatalogTests(unittest.TestCase):
             prefix.with_suffix(".yaml").write_text("image: latest.pgm\n")
             prefix.with_suffix(".pgm").write_bytes(b"P5\n1 1\n255\n\x00")
             completed = mock.Mock(returncode=0, stdout="success", stderr="")
+            telemetry_cache = Path(directory) / "telemetry.json"
+            telemetry_cache.write_text(json.dumps({
+                "map_pose": {"available": True, "x": 1.0, "y": 2.0, "yaw": 0.3, "updated": time.time()},
+                "explore": {"mapped_free_area_m2": 12.5, "goals_reached": 4},
+            }))
+            checkpoint = prefix.with_suffix(".resume.json")
+
+            def save(command, **_kwargs):
+                if "serialize_map" in command[-1]:
+                    prefix.with_suffix(".posegraph").write_bytes(b"graph")
+                    prefix.with_suffix(".data").write_bytes(b"data")
+                return completed
+
             with mock.patch.object(service_manager, "MAP_PREFIX", prefix), \
+                 mock.patch.object(service_manager, "RESUME_CHECKPOINT_FILE", checkpoint), \
+                 mock.patch.object(service_manager, "TELEMETRY_CACHE_FILE", telemetry_cache), \
                  mock.patch.object(manager, "status", return_value={"state": "running"}), \
                  mock.patch.object(manager, "stop", return_value={"state": "stopped"}) as stop, \
-                 mock.patch("service_manager.subprocess.run", return_value=completed) as run:
+                 mock.patch("service_manager.subprocess.run", side_effect=save) as run:
                 result = manager.save_and_stop_explore()
             self.assertEqual("stopped", result["state"])
             self.assertEqual([], result["errors"])
             self.assertEqual(2, run.call_count)
+            saved_checkpoint = json.loads(checkpoint.read_text())
+            self.assertEqual({"x": 1.0, "y": 2.0, "yaw": 0.3}, saved_checkpoint["pose"])
+            self.assertIn(str(checkpoint), result["saved"])
             stop.assert_called_once_with("explore")
 
     def test_save_and_stop_explore_stops_when_save_fails(self):
@@ -112,6 +131,8 @@ class ServiceCatalogTests(unittest.TestCase):
             manager = service_manager.ServiceManager(Path(directory) / "state")
             failed = mock.Mock(returncode=1, stdout="", stderr="save failed")
             with mock.patch.object(service_manager, "MAP_PREFIX", Path(directory) / "map/latest"), \
+                 mock.patch.object(service_manager, "RESUME_CHECKPOINT_FILE", Path(directory) / "map/latest.resume.json"), \
+                 mock.patch.object(service_manager, "TELEMETRY_CACHE_FILE", Path(directory) / "telemetry.json"), \
                  mock.patch.object(manager, "status", return_value={"state": "running"}), \
                  mock.patch.object(manager, "stop", return_value={"state": "stopped"}) as stop, \
                  mock.patch("service_manager.subprocess.run", return_value=failed):
@@ -119,6 +140,46 @@ class ServiceCatalogTests(unittest.TestCase):
             self.assertEqual("stopped", result["state"])
             self.assertTrue(result["errors"])
             stop.assert_called_once_with("explore")
+
+    def test_resume_info_marks_graph_without_pose_checkpoint_as_legacy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory) / "state")
+            prefix = Path(directory) / "map/latest"
+            prefix.parent.mkdir(parents=True)
+            for suffix in (".posegraph", ".data", ".yaml", ".pgm"):
+                prefix.with_suffix(suffix).write_bytes(b"saved")
+            with mock.patch.object(service_manager, "MAP_PREFIX", prefix), \
+                 mock.patch.object(service_manager, "RESUME_CHECKPOINT_FILE", prefix.with_suffix(".resume.json")):
+                info = manager.explore_resume_info()
+            self.assertFalse(info["available"])
+            self.assertTrue(info["legacy_available"])
+            self.assertIn("original map start", info["reason"])
+
+    def test_resume_explore_writes_saved_pose_request_before_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory) / "state")
+            prefix = Path(directory) / "map/latest"
+            prefix.parent.mkdir(parents=True)
+            for suffix in (".posegraph", ".data", ".yaml", ".pgm"):
+                prefix.with_suffix(suffix).write_bytes(b"saved")
+            checkpoint = prefix.with_suffix(".resume.json")
+            checkpoint.write_text(json.dumps({
+                "pose": {"x": 1.0, "y": 2.0, "yaw": 0.3},
+                "mapped_free_area_m2": 12.5,
+            }))
+            request = Path(directory) / "resume-request.json"
+            with mock.patch.object(service_manager, "MAP_PREFIX", prefix), \
+                 mock.patch.object(service_manager, "RESUME_CHECKPOINT_FILE", checkpoint), \
+                 mock.patch.object(service_manager, "RESUME_REQUEST_FILE", request), \
+                 mock.patch.object(manager, "status", return_value={"state": "stopped"}), \
+                 mock.patch.object(manager, "ros_nodes", return_value=set()), \
+                 mock.patch.object(manager, "process_snapshot", return_value=[]), \
+                 mock.patch.object(manager, "start_with_dependencies", return_value={"state": "starting"}):
+                result = manager.resume_explore("saved_pose")
+            payload = json.loads(request.read_text())
+            self.assertEqual(2, payload["match_type"])
+            self.assertEqual({"x": 1.0, "y": 2.0, "yaw": 0.3}, payload["pose"])
+            self.assertEqual("saved_pose", result["mode"])
 
     def test_mapping_and_navigation_conflicts_are_symmetric(self):
         exclusive = set(service_manager.MAPPERS + service_manager.LOCALIZERS)
@@ -145,6 +206,7 @@ class ServiceCatalogTests(unittest.TestCase):
 
             inhibit = Path(directory) / "motion-inhibit"
             with mock.patch.object(service_manager, "MOTION_INHIBIT_FILE", inhibit), \
+                  mock.patch.object(service_manager, "RESUME_REQUEST_FILE", Path(directory) / "resume-request.json"), \
                  mock.patch.object(manager, "status", side_effect=status), \
                  mock.patch.object(manager, "start", side_effect=start) as start_mock:
                 result = manager.action("explore", "start")
@@ -165,6 +227,7 @@ class ServiceCatalogTests(unittest.TestCase):
 
             inhibit = Path(directory) / "motion-inhibit"
             with mock.patch.object(service_manager, "MOTION_INHIBIT_FILE", inhibit), \
+                  mock.patch.object(service_manager, "RESUME_REQUEST_FILE", Path(directory) / "resume-request.json"), \
                  mock.patch.object(manager, "status", side_effect=status), \
                  mock.patch.object(manager, "start") as start_mock:
                 with self.assertRaisesRegex(RuntimeError, "controller is degraded"):

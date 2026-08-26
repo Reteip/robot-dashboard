@@ -171,6 +171,11 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn('function saveAndStopExplore()', main)
         self.assertIn('request("/api/explore/save-stop"', main)
         self.assertIn('"■ SAVE & STOP"', main)
+        self.assertIn('function resumeExplore(mode)', main)
+        self.assertIn('request("/api/explore/resume"', main)
+        self.assertIn('"▶ RESUME SAVED"', main)
+        self.assertIn('"▶ RESUME AT START"', main)
+        self.assertIn('"CONFIRM RESUME"', main)
 
     def test_status_and_digital_twin_use_live_telemetry(self):
         status = self.source("StatusView.qml")

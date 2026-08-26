@@ -42,6 +42,7 @@ ApplicationWindow {
     property string lightPreset: "auto"
     property int lightBrightness: 100
     property bool mapSaveBusy: false
+    property string resumeConfirmMode: ""
     property bool mapSaveSucceeded: false
     property string mapSaveMessage: ""
     property string navigationPlacement: "goal"
@@ -92,7 +93,7 @@ ApplicationWindow {
         // quick, but wait long enough for service actions to report their real
         // result instead of showing a false timeout while Stop is succeeding.
         var navigationRequest = method === "POST" && path.indexOf("/api/navigation/") === 0
-        var serviceActionRequest = method === "POST" && (path.indexOf("/api/services/") === 0 || path === "/api/map/save" || path === "/api/explore/save-stop")
+        var serviceActionRequest = method === "POST" && (path.indexOf("/api/services/") === 0 || path === "/api/map/save" || path === "/api/explore/save-stop" || path === "/api/explore/resume")
         var stackActionRequest = method === "POST" && (path.indexOf("/api/service-profiles/") === 0 || path.indexOf("/api/service-stack/") === 0)
         xhr.timeout = stackActionRequest ? 120000 : navigationRequest ? 25000 : serviceActionRequest ? 15000 : 4000
         if (body !== undefined) xhr.setRequestHeader("Content-Type", "application/json")
@@ -262,6 +263,24 @@ ApplicationWindow {
             mapSaveSucceeded = !error && errors.length === 0
             mapSaveMessage = error ? ("Save & Stop failed · " + error) : errors.length ? ("Stopped with save warning · " + errors[0]) : ("Saved and stopped · " + ((data || {}).yaml || "~/map/latest.yaml"))
             notice = mapSaveMessage
+            refreshServices()
+        })
+    }
+    function resumeExplore(mode) {
+        if (pendingServiceId.length > 0) return
+        if (resumeConfirmMode !== mode) {
+            resumeConfirmMode = mode
+            notice = mode === "saved_pose" ? "Place the robot near its saved stop location, then press RESUME again" : "Place the robot at the original map starting location, then press RESUME again"
+            return
+        }
+        resumeConfirmMode = ""
+        pendingServiceId = "explore"
+        pendingServiceAction = "start"
+        notice = "Loading saved map and relocating…"
+        request("/api/explore/resume", "POST", {mode:mode}, function(_, error) {
+            pendingServiceId = ""
+            pendingServiceAction = ""
+            notice = error ? ("Resume failed · " + error) : "Saved exploration is resuming"
             refreshServices()
         })
     }
@@ -670,6 +689,9 @@ ApplicationWindow {
                     Layout.fillWidth: true; Layout.preferredHeight: visible ? 100 : 0
                     color: "#071925"; border.color: exploration.available ? app.mint : "#405464"; radius: 8
                     property var exploration: app.value("telemetry.explore", ({}))
+                    property var exploreService: app.serviceById("explore") || ({})
+                    property var resume: exploreService.resume || ({})
+                    property string resumeMode: resume.available ? "saved_pose" : (resume.legacy_available ? "original_start" : "")
                     RowLayout { anchors.fill: parent; anchors.margins: 12; spacing: 14
                         Column { Layout.fillWidth: true; spacing: 6
                             Text { text: String(exploreStatus.exploration.state || "STOPPED").replace(/_/g, " "); color: exploreStatus.exploration.available ? app.mint : "#7899ae"; font.pixelSize: 14; font.bold: true }
@@ -680,9 +702,15 @@ ApplicationWindow {
                             Text { text: "GOALS  " + String(exploreStatus.exploration.goals_reached || 0); color: "#d8effb"; font.pixelSize: 11; font.bold: true }
                             Text { text: "FRONTIERS  " + String(exploreStatus.exploration.meaningful_frontiers || 0); color: "#d8effb"; font.pixelSize: 11; font.bold: true }
                         }
-                        Button { Layout.preferredWidth: 126; Layout.preferredHeight: 44; enabled: app.serviceActive("explore") && !app.mapSaveBusy; text: app.mapSaveBusy ? "SAVING…" : "■ SAVE & STOP"; onClicked: app.saveAndStopExplore()
+                        Button { visible: app.serviceActive("explore"); Layout.preferredWidth: 126; Layout.preferredHeight: 44; enabled: !app.mapSaveBusy; text: app.mapSaveBusy ? "SAVING…" : "■ SAVE & STOP"; onClicked: app.saveAndStopExplore()
                             contentItem: Text { text: parent.text; color: parent.enabled ? "#d8f4e6" : "#607786"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                             background: Rectangle { radius: 6; color: "#10402f"; border.color: parent.enabled ? app.mint : "#405464" }
+                        }
+                        Button { visible: !app.serviceActive("explore"); Layout.preferredWidth: 156; Layout.preferredHeight: 44; enabled: exploreStatus.resumeMode.length > 0 && app.pendingServiceId.length === 0
+                            text: app.resumeConfirmMode === exploreStatus.resumeMode ? "CONFIRM RESUME" : exploreStatus.resume.available ? "▶ RESUME SAVED" : exploreStatus.resume.legacy_available ? "▶ RESUME AT START" : "NO CHECKPOINT"
+                            onClicked: app.resumeExplore(exploreStatus.resumeMode)
+                            contentItem: Text { text: parent.text; color: parent.enabled ? "#d8effb" : "#607786"; font.pixelSize: 9; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            background: Rectangle { radius: 6; color: "#0b3145"; border.color: parent.enabled ? app.cyan : "#405464" }
                         }
                     }
                 }

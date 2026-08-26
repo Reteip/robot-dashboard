@@ -28,6 +28,8 @@ ROBOT_WS = Path(os.environ.get("M3_ROBOT_WS", USER_HOME / "M3Pro_ws"))
 MICROROS_WS = Path(os.environ.get("M3_MICROROS_WS", USER_HOME / "mircoROS_agent"))
 JOY_CONTROL = Path(os.environ.get("M3_JOY_CONTROL", USER_HOME / "joy_control/start_joy_controller.py"))
 MAP_PREFIX = Path(os.environ.get("M3_MAP_OUTPUT", USER_HOME / "map/latest"))
+TELEMETRY_CACHE_FILE = Path(os.environ.get("M3_TELEMETRY_CACHE", "/tmp/m3-dashboard-telemetry.json"))
+RESUME_CHECKPOINT_FILE = MAP_PREFIX.with_suffix(".resume.json")
 ASR_LIB_DIR = Path(os.environ.get("M3_ASR_LIB_DIR", USER_HOME / "software/vioce_toolbox_lib"))
 ROADNET = Path(os.environ.get("M3_ROADNET", ROBOT_WS / "RoadNetwork/cli/roadnet"))
 STATE_DIR = Path(os.environ.get("M3_SERVICE_STATE", USER_HOME / ".local/state/m3pro/services"))
@@ -35,6 +37,7 @@ AUTOSTART_FILE = STATE_DIR / "autostart.json"
 TOKEN_FILE = STATE_DIR / "service-token"
 ONE_SHOT_BOOT_PROFILE_FILE = STATE_DIR / "one-shot-boot-profile.json"
 MOTION_INHIBIT_FILE = STATE_DIR / "motion-inhibit"
+RESUME_REQUEST_FILE = STATE_DIR / "explore-resume-request.json"
 ROS_ENV = Path(os.environ.get("M3_ROS_ENV", ROBOT_WS / "startup/ros-env.sh"))
 WIFI_ADAPTERS = {
     "onboard": {"interface": "wlP1p1s0", "wifi": "wifihaar", "hotspot": "Hotspot", "label": "ONBOARD"},
@@ -45,6 +48,21 @@ ROS_PREFIX = (
     "export MACHINE=${MACHINE:-OrinNano}; "
 )
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def atomic_json_write(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def load_json_object(path: Path) -> dict[str, object] | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+        return value if isinstance(value, dict) else None
+    except (OSError, TypeError, ValueError, json.JSONDecodeError):
+        return None
 
 
 def kiosk_definition() -> "ServiceDefinition":
@@ -559,7 +577,7 @@ class ServiceManager:
         else:
             state = "running"
             diagnosis = "All configured health checks pass"
-        return {
+        result = {
             **public_definition, "state": state, "diagnosis": diagnosis,
             "available": not missing_requirements, "missing_requirements": missing_requirements,
             "pid": pid or external_pid, "owned": bool(pid), "autostart": service_id in self.autostart,
@@ -569,6 +587,74 @@ class ServiceManager:
             "topic_health": TOPICS.snapshot(service_id),
             "log": str(self._logfile(service_id)),
         }
+        if service_id == "explore":
+            result["resume"] = self.explore_resume_info()
+        return result
+
+    def explore_resume_info(self) -> dict[str, object]:
+        graph_paths = (MAP_PREFIX.with_suffix(".posegraph"), MAP_PREFIX.with_suffix(".data"))
+        map_paths = (MAP_PREFIX.with_suffix(".yaml"), MAP_PREFIX.with_suffix(".pgm"))
+        graph_available = all(path.is_file() and path.stat().st_size > 0 for path in graph_paths)
+        map_available = all(path.is_file() and path.stat().st_size > 0 for path in map_paths)
+        checkpoint = load_json_object(RESUME_CHECKPOINT_FILE)
+        available = False
+        reason = "No saved pose graph"
+        pose = None
+        if checkpoint is not None and graph_available and map_available:
+            candidate = checkpoint.get("pose")
+            if isinstance(candidate, dict) and all(key in candidate for key in ("x", "y", "yaw")):
+                pose = {key: round(float(candidate[key]), 4) for key in ("x", "y", "yaw")}
+                available = True
+                reason = "Saved graph and robot pose are ready"
+            else:
+                reason = "Resume checkpoint has no robot pose"
+        elif graph_available:
+            graph_time = min(path.stat().st_mtime for path in graph_paths)
+            map_time = max(path.stat().st_mtime for path in map_paths) if map_available else 0.0
+            age_note = " and it predates the raster map" if map_time > graph_time + 1.0 else ""
+            reason = f"Legacy pose graph{age_note}: robot must be placed at the original map start"
+        return {
+            "available": available,
+            "legacy_available": bool(graph_available and not available),
+            "reason": reason,
+            "pose": pose,
+            "graph_prefix": str(MAP_PREFIX),
+            "map_available": map_available,
+        }
+
+    def resume_explore(self, mode: str) -> dict[str, object]:
+        if self.status("explore", self.ros_nodes(), self.process_snapshot())["state"] != "stopped":
+            raise RuntimeError("Stop Autonomous Explore before resuming")
+        info = self.explore_resume_info()
+        if mode == "saved_pose":
+            if not info["available"]:
+                raise RuntimeError(str(info["reason"]))
+            pose = info["pose"]
+            match_type = 2  # START_AT_GIVEN_POSE: continue mapping near saved pose.
+            checkpoint = load_json_object(RESUME_CHECKPOINT_FILE) or {}
+            expected_area = float(checkpoint.get("mapped_free_area_m2", 0.0))
+        elif mode == "original_start":
+            if not info["legacy_available"]:
+                raise RuntimeError("No legacy pose graph is available")
+            pose = {"x": 0.0, "y": 0.0, "yaw": 0.0}
+            match_type = 1  # START_AT_FIRST_NODE
+            expected_area = 0.0
+        else:
+            raise ValueError("Resume mode must be saved_pose or original_start")
+        atomic_json_write(RESUME_REQUEST_FILE, {
+            "version": 1,
+            "graph_prefix": str(MAP_PREFIX),
+            "match_type": match_type,
+            "pose": pose,
+            "expected_free_area_m2": expected_area,
+            "created_at": time.time(),
+        })
+        try:
+            result = self.start_with_dependencies("explore")
+        except Exception:
+            RESUME_REQUEST_FILE.unlink(missing_ok=True)
+            raise
+        return {"service": result, "resume": self.explore_resume_info(), "mode": mode}
 
     def snapshot(self) -> dict[str, object]:
         nodes = self.ros_nodes()
@@ -736,6 +822,7 @@ class ServiceManager:
             raise KeyError(service_id)
         if action == "start":
             if service_id == "explore":
+                RESUME_REQUEST_FILE.unlink(missing_ok=True)
                 return self.start_with_dependencies(service_id)
             return self.start(service_id)
         if action == "stop": return self.stop(service_id)
@@ -773,6 +860,13 @@ class ServiceManager:
         MAP_PREFIX.parent.mkdir(parents=True, exist_ok=True)
         errors: list[str] = []
         saved: list[str] = []
+        telemetry = load_json_object(TELEMETRY_CACHE_FILE) or {}
+        pose = telemetry.get("map_pose")
+        explore_metrics = telemetry.get("explore")
+        graph_paths = (MAP_PREFIX.with_suffix(".posegraph"), MAP_PREFIX.with_suffix(".data"))
+        graph_before = {
+            path: path.stat().st_mtime_ns if path.exists() else 0 for path in graph_paths
+        }
         try:
             map_result = subprocess.run(
                 [
@@ -795,10 +889,42 @@ class ServiceManager:
                 ],
                 cwd=str(ROOT), capture_output=True, text=True, timeout=25, check=False,
             )
-            if graph_result.returncode == 0:
-                saved.append(str(MAP_PREFIX.with_suffix(".posegraph")))
+            graph_updated = all(
+                path.is_file() and path.stat().st_size > 0 and
+                path.stat().st_mtime_ns > graph_before[path]
+                for path in graph_paths
+            )
+            if graph_result.returncode == 0 and graph_updated:
+                saved.extend(str(path) for path in graph_paths)
             else:
-                errors.append((graph_result.stderr or graph_result.stdout or "Pose graph save failed").strip())
+                errors.append((graph_result.stderr or graph_result.stdout or "Pose graph files were not refreshed").strip())
+
+            map_pose = pose if isinstance(pose, dict) else {}
+            pose_fresh = bool(
+                map_pose.get("available") and
+                time.time() - float(map_pose.get("updated", 0)) <= 10.0
+            )
+            map_saved = all(str(path) in saved for path in map_paths)
+            graph_saved = all(str(path) in saved for path in graph_paths)
+            if map_saved and graph_saved and pose_fresh:
+                metrics = explore_metrics if isinstance(explore_metrics, dict) else {}
+                atomic_json_write(RESUME_CHECKPOINT_FILE, {
+                    "version": 1,
+                    "saved_at": time.time(),
+                    "graph_prefix": str(MAP_PREFIX),
+                    "pose": {
+                        "x": float(map_pose["x"]),
+                        "y": float(map_pose["y"]),
+                        "yaw": float(map_pose["yaw"]),
+                    },
+                    "mapped_free_area_m2": float(metrics.get("mapped_free_area_m2", 0.0)),
+                    "goals_reached": int(metrics.get("goals_reached", 0)),
+                })
+                saved.append(str(RESUME_CHECKPOINT_FILE))
+            else:
+                RESUME_CHECKPOINT_FILE.unlink(missing_ok=True)
+                if not pose_fresh:
+                    errors.append("Robot map pose was unavailable; resume checkpoint was not created")
         except (OSError, subprocess.TimeoutExpired) as error:
             errors.append(str(error))
         finally:
@@ -892,6 +1018,7 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["v1", "profiles", "minimal-once", "reboot"]: return self._json(200, MANAGER.reboot_minimal_once())
             if parts == ["v1", "stack", "stop"] and body.get("confirm") is True: return self._json(200, MANAGER.stop_stack())
             if parts == ["v1", "explore", "save-stop"]: return self._json(200, MANAGER.save_and_stop_explore())
+            if parts == ["v1", "explore", "resume"]: return self._json(200, MANAGER.resume_explore(str(body.get("mode", "saved_pose"))))
             self._json(404, {"error": "Not found"})
         except (KeyError, ValueError, json.JSONDecodeError) as error: self._json(400, {"error": str(error)})
         except RuntimeError as error: self._json(409, {"error": str(error)})

@@ -2019,7 +2019,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
-        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route in ("/api/service-stack/stop", "/api/network/modes", "/api/explore/save-stop", "/api/reboot/minimal-once"):
+        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route in ("/api/service-stack/stop", "/api/network/modes", "/api/explore/save-stop", "/api/explore/resume", "/api/reboot/minimal-once"):
             if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
                 self.send_error(415, "Service controls require application/json")
                 return
