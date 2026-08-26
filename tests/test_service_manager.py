@@ -172,6 +172,28 @@ class ServiceCatalogTests(unittest.TestCase):
             start_mock.assert_not_called()
             self.assertFalse(inhibit.exists())
 
+    def test_explore_dependency_check_uses_live_ros_nodes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+            inhibit = Path(directory) / "motion-inhibit"
+            seen_nodes = []
+
+            def status(service_id, nodes, _processes=None):
+                seen_nodes.append((service_id, set(nodes)))
+                return {"state": "running" if "/YB_Node" in nodes else "degraded"}
+
+            with mock.patch.object(service_manager, "MOTION_INHIBIT_FILE", inhibit), \
+                 mock.patch.object(manager, "ros_nodes", return_value={"/YB_Node"}), \
+                 mock.patch.object(manager, "process_snapshot", return_value=[]), \
+                 mock.patch.object(manager, "status", side_effect=status), \
+                 mock.patch.object(manager, "start", return_value={"state": "starting"}) as start_mock:
+                result = manager.start_with_dependencies("explore")
+
+            self.assertEqual("starting", result["state"])
+            self.assertTrue(seen_nodes)
+            self.assertTrue(all("/YB_Node" in nodes for _, nodes in seen_nodes))
+            start_mock.assert_called_once_with("explore")
+
     def test_status_distinguishes_owned_external_degraded_and_stopped(self):
         with tempfile.TemporaryDirectory() as directory:
             manager = service_manager.ServiceManager(Path(directory))

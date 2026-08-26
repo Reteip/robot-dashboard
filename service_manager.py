@@ -750,8 +750,10 @@ class ServiceManager:
         if inhibit_motion:
             MOTION_INHIBIT_FILE.write_text("explore\n", encoding="utf-8")
         try:
+            nodes = self.ros_nodes()
+            processes = self.process_snapshot()
             for dependency_id in definition.dependencies:
-                state = str(self.status(dependency_id, set())["state"])
+                state = str(self.status(dependency_id, nodes, processes)["state"])
                 if state in ("unavailable", "degraded"):
                     raise RuntimeError(
                         f"Required service {dependency_id} is {state}; repair it before starting {service_id}"
