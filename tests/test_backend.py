@@ -21,6 +21,22 @@ class TelemetryMathTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             telemetry.jpeg_dimensions(b"not-jpeg")
 
+    def test_occupancy_frontiers_returns_bounded_cluster_centroids(self):
+        width = height = 20
+        values = [-1] * (width * height)
+        for y in range(5, 15):
+            for x in range(5, 15):
+                values[y * width + x] = 0
+
+        markers = telemetry.occupancy_frontiers(
+            values, width, height, 0.1, (-1.0, -1.0, 0.0)
+        )
+
+        self.assertEqual(1, len(markers))
+        self.assertAlmostEqual(0.0, markers[0]["x"], places=1)
+        self.assertAlmostEqual(0.0, markers[0]["y"], places=1)
+        self.assertGreaterEqual(markers[0]["size"], 8)
+
     def test_explore_status_is_parsed_into_live_telemetry(self):
         class Collector:
             data = {"explore": {"sequence": 2}}

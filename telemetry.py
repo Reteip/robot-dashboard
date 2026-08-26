@@ -129,6 +129,65 @@ def occupancy_grid_png(values: list[int], width: int, height: int, max_dimension
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(bytes(rows), 6)) + chunk(b"IEND", b"")
     return png, output_width, output_height
 
+
+def occupancy_frontiers(
+    values: list[int],
+    width: int,
+    height: int,
+    resolution: float,
+    origin: tuple[float, float, float],
+    min_cluster_size: int = 8,
+    max_markers: int = 40,
+) -> list[dict[str, object]]:
+    """Return bounded map-frame centroids of meaningful free/unknown boundaries."""
+    if width < 3 or height < 3 or len(values) < width * height:
+        return []
+    neighbors = (
+        (-1, -1), (-1, 0), (-1, 1),
+        (0, -1), (0, 1),
+        (1, -1), (1, 0), (1, 1),
+    )
+    frontier_cells: set[tuple[int, int]] = set()
+    for y in range(1, height - 1):
+        for x in range(1, width - 1):
+            if values[y * width + x] != 0:
+                continue
+            if any(values[(y + dy) * width + x + dx] == -1 for dx, dy in neighbors):
+                frontier_cells.add((x, y))
+
+    visited: set[tuple[int, int]] = set()
+    clusters: list[list[tuple[int, int]]] = []
+    for start in frontier_cells:
+        if start in visited:
+            continue
+        cluster: list[tuple[int, int]] = []
+        queue = deque([start])
+        visited.add(start)
+        while queue:
+            cell = queue.popleft()
+            cluster.append(cell)
+            for dx, dy in neighbors:
+                neighbor = (cell[0] + dx, cell[1] + dy)
+                if neighbor in frontier_cells and neighbor not in visited:
+                    visited.add(neighbor)
+                    queue.append(neighbor)
+        if len(cluster) >= min_cluster_size:
+            clusters.append(cluster)
+
+    origin_x, origin_y, origin_yaw = origin
+    cos_yaw, sin_yaw = math.cos(origin_yaw), math.sin(origin_yaw)
+    markers = []
+    for cluster in sorted(clusters, key=len, reverse=True)[:max_markers]:
+        cell_x = sum(cell[0] for cell in cluster) / len(cluster) + 0.5
+        cell_y = sum(cell[1] for cell in cluster) / len(cluster) + 0.5
+        local_x, local_y = cell_x * resolution, cell_y * resolution
+        markers.append({
+            "x": round(origin_x + cos_yaw * local_x - sin_yaw * local_y, 3),
+            "y": round(origin_y + sin_yaw * local_x + cos_yaw * local_y, 3),
+            "size": len(cluster),
+        })
+    return markers
+
 # These are deliberately broad and conservative.  They turn the status text
 # emitted by the existing robot stack into short-lived display cues; no new ROS
 # subscriptions, inference loop, or control command is introduced.
@@ -768,6 +827,21 @@ class TelemetryNode(Node):
 
     def on_map(self, message: OccupancyGrid) -> None:
         width, height = int(message.info.width), int(message.info.height)
+        origin_yaw = math.radians(quaternion_to_euler(
+            message.info.origin.orientation.x, message.info.origin.orientation.y,
+            message.info.origin.orientation.z, message.info.origin.orientation.w,
+        )[2])
+        frontiers = occupancy_frontiers(
+            message.data,
+            width,
+            height,
+            float(message.info.resolution),
+            (
+                float(message.info.origin.position.x),
+                float(message.info.origin.position.y),
+                origin_yaw,
+            ),
+        )
         try:
             png, image_width, image_height = occupancy_grid_png(message.data, width, height)
             descriptor, temporary = tempfile.mkstemp(prefix="m3-map-", suffix=".png", dir=str(MAP_IMAGE.parent))
@@ -793,11 +867,9 @@ class TelemetryNode(Node):
             "origin": [
                 round(float(message.info.origin.position.x), 4),
                 round(float(message.info.origin.position.y), 4),
-                round(math.radians(quaternion_to_euler(
-                    message.info.origin.orientation.x, message.info.origin.orientation.y,
-                    message.info.origin.orientation.z, message.info.origin.orientation.w,
-                )[2]), 6),
+                round(origin_yaw, 6),
             ],
+            "frontiers": frontiers,
         }
         self.touch()
 

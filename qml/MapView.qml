@@ -10,12 +10,15 @@ Rectangle {
     property string saveMessage: ""
     property bool navigationMode: false
     property bool showRobotPose: navigationMode
+    property bool showProjectedPaths: navigationMode
+    property bool showExploreOverlay: false
     property string placementMode: "goal"
     property string navigationMessage: ""
     property var waypoints: []
     property var startMarker: ({})
     property var goalMarker: ({})
     property var robotPose: ({})
+    property var frontiers: []
     property var navigationPath: ({})
     property var navigationLocalPath: ({})
     property var navigationState: ({})
@@ -44,6 +47,11 @@ Rectangle {
             x: (Math.cos(angle) * dx + Math.sin(angle) * dy) / Math.max(.001, Number(size[0] || 1)),
             y: 1 - (-Math.sin(angle) * dx + Math.cos(angle) * dy) / Math.max(.001, Number(size[1] || 1))
         }
+    }
+    function activePathGoal() {
+        var points = root.navigationPath.points || []
+        if (!points.length) return ({})
+        return {x: points[points.length - 1][0], y: points[points.length - 1][1]}
     }
 
     radius: 11
@@ -81,7 +89,7 @@ Rectangle {
             Canvas {
                 id: routeCanvas
                 anchors.fill: parent
-                visible: root.navigationMode && root.navigationPath.available
+                visible: root.showProjectedPaths && root.navigationPath.available
                 onPaint: {
                     var context = getContext("2d")
                     context.clearRect(0, 0, width, height)
@@ -105,7 +113,7 @@ Rectangle {
             Canvas {
                 id: localRouteCanvas
                 anchors.fill: parent
-                visible: root.navigationMode && root.navigationLocalPath.available
+                visible: root.showProjectedPaths && root.navigationLocalPath.available
                 onPaint: {
                     var context = getContext("2d")
                     context.clearRect(0, 0, width, height)
@@ -146,6 +154,27 @@ Rectangle {
                 Rectangle { x: parent.width / 2; y: parent.height / 2 - 2; width: 25; height: 4; radius: 2; color: "#24b8ff"; transformOrigin: Item.Left; rotation: root.markerRotation(root.robotPose) }
             }
             Repeater {
+                model: root.showExploreOverlay ? root.frontiers : []
+                delegate: Rectangle {
+                    property var displayPoint: root.normalizedPoint(modelData)
+                    x: displayPoint.x * mapSurface.width - width / 2
+                    y: displayPoint.y * mapSurface.height - height / 2
+                    width: 16; height: 16; radius: 8
+                    color: "#f0ae36"; border.color: "#fff1bd"; border.width: 2
+                    Text { anchors.centerIn: parent; text: "F"; color: "#07131d"; font.pixelSize: 8; font.bold: true }
+                }
+            }
+            Rectangle {
+                property var goal: root.activePathGoal()
+                property var displayPoint: root.normalizedPoint(goal)
+                visible: root.showExploreOverlay && goal.x !== undefined
+                x: displayPoint.x * mapSurface.width - width / 2
+                y: displayPoint.y * mapSurface.height - height / 2
+                width: 24; height: 24; radius: 5
+                color: "#188fc5"; border.color: "#e4f7ff"; border.width: 2
+                Text { anchors.centerIn: parent; text: "G"; color: "white"; font.pixelSize: 10; font.bold: true }
+            }
+            Repeater {
                 model: [root.startMarker, root.goalMarker]
                 delegate: Rectangle {
                     visible: modelData && modelData.nx !== undefined
@@ -174,6 +203,20 @@ Rectangle {
             visible: !root.map.available
             text: root.navigationMode ? "The saved navigation map is not available." : "Start one mapper and move the robot to build the map."
             color: "#718fa2"; font.pixelSize: 13; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter
+        }
+        Rectangle {
+            visible: root.showExploreOverlay && root.map.available
+            anchors.left: parent.left; anchors.leftMargin: 10
+            anchors.bottom: parent.bottom; anchors.bottomMargin: 10
+            width: legendRow.width + 18; height: 28; radius: 5
+            color: "#d904101a"; border.color: "#31566b"
+            Row {
+                id: legendRow; anchors.centerIn: parent; spacing: 10
+                Text { text: "F FRONTIER"; color: "#f0ae36"; font.pixelSize: 9; font.bold: true }
+                Text { text: "G GOAL"; color: "#5acbff"; font.pixelSize: 9; font.bold: true }
+                Text { text: "— GLOBAL"; color: "#24b8ff"; font.pixelSize: 9; font.bold: true }
+                Text { text: "— LOCAL"; color: "#f0ae36"; font.pixelSize: 9; font.bold: true }
+            }
         }
     }
     Rectangle {
