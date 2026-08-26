@@ -33,6 +33,8 @@ ROADNET = Path(os.environ.get("M3_ROADNET", ROBOT_WS / "RoadNetwork/cli/roadnet"
 STATE_DIR = Path(os.environ.get("M3_SERVICE_STATE", USER_HOME / ".local/state/m3pro/services"))
 AUTOSTART_FILE = STATE_DIR / "autostart.json"
 TOKEN_FILE = STATE_DIR / "service-token"
+ONE_SHOT_BOOT_PROFILE_FILE = STATE_DIR / "one-shot-boot-profile.json"
+MOTION_INHIBIT_FILE = STATE_DIR / "motion-inhibit"
 ROS_ENV = Path(os.environ.get("M3_ROS_ENV", ROBOT_WS / "startup/ros-env.sh"))
 WIFI_ADAPTERS = {
     "onboard": {"interface": "wlP1p1s0", "wifi": "wifihaar", "hotspot": "Hotspot", "label": "ONBOARD"},
@@ -252,6 +254,7 @@ def service_catalog() -> dict[str, ServiceDefinition]:
 CATALOG = service_catalog()
 STANDARD_PROFILE = ("controller", "base", "odometry", "robot_model", "arm", "mcp", "vision", "arm_intelligence", "asr", "openclaw_gateway", "openclaw_bridge", "audio", "telemetry", "dashboard_api")
 PRIMARY_SERVICES = STANDARD_PROFILE + ("kiosk",)
+MINIMAL_ONCE_PROFILE = ("controller", "telemetry", "dashboard_api", "kiosk")
 
 
 def service_token() -> str:
@@ -401,6 +404,24 @@ class ServiceManager:
         target = self.state_dir / "autostart.json"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(sorted(self.autostart), indent=2) + "\n", encoding="utf-8")
+
+    def _load_one_shot_boot_profile(self) -> tuple[str, ...] | None:
+        try:
+            value = json.loads(ONE_SHOT_BOOT_PROFILE_FILE.read_text(encoding="utf-8"))
+            profile = str(value.get("profile", ""))
+            if profile == "minimal_once":
+                return MINIMAL_ONCE_PROFILE
+            return None
+        except (OSError, TypeError, ValueError, json.JSONDecodeError):
+            return None
+
+    def _clear_one_shot_boot_profile(self) -> None:
+        ONE_SHOT_BOOT_PROFILE_FILE.unlink(missing_ok=True)
+
+    def arm_one_shot_minimal_boot(self) -> dict[str, object]:
+        ONE_SHOT_BOOT_PROFILE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        ONE_SHOT_BOOT_PROFILE_FILE.write_text(json.dumps({"profile": "minimal_once"}) + "\n", encoding="utf-8")
+        return {"profile": "minimal_once", "services": list(MINIMAL_ONCE_PROFILE)}
 
     def _pidfile(self, service_id: str) -> Path:
         return self.state_dir / f"{service_id}.pid"
@@ -653,6 +674,8 @@ class ServiceManager:
             pid = self._owned_pid(service_id)
             external_pid = None if pid else self._external_pid(definition.process_pattern)
             if not pid and not external_pid:
+                if service_id == "explore":
+                    MOTION_INHIBIT_FILE.unlink(missing_ok=True)
                 return self.status(service_id, set())
             if definition.motion_critical:
                 self._safe_zero_motion()
@@ -704,17 +727,42 @@ class ServiceManager:
             # intentional stop, not a service crash; a concurrent status poll
             # may have observed the non-zero signal return code meanwhile.
             self.failures.pop(service_id, None)
+            if service_id == "explore":
+                MOTION_INHIBIT_FILE.unlink(missing_ok=True)
             return self.status(service_id, set())
 
     def action(self, service_id: str, action: str) -> dict[str, object]:
         if service_id not in CATALOG:
             raise KeyError(service_id)
-        if action == "start": return self.start(service_id)
+        if action == "start":
+            if service_id == "explore":
+                return self.start_with_dependencies(service_id)
+            return self.start(service_id)
         if action == "stop": return self.stop(service_id)
         if action == "restart":
             if self.status(service_id, set())["state"] != "stopped": self.stop(service_id)
             return self.start(service_id)
         raise ValueError(action)
+
+    def start_with_dependencies(self, service_id: str) -> dict[str, object]:
+        definition = CATALOG[service_id]
+        inhibit_motion = service_id == "explore"
+        if inhibit_motion:
+            MOTION_INHIBIT_FILE.write_text("explore\n", encoding="utf-8")
+        try:
+            for dependency_id in definition.dependencies:
+                state = str(self.status(dependency_id, set())["state"])
+                if state in ("unavailable", "degraded"):
+                    raise RuntimeError(
+                        f"Required service {dependency_id} is {state}; repair it before starting {service_id}"
+                    )
+                if state in ("stopped", "failed"):
+                    self.start(dependency_id)
+            return self.start(service_id)
+        except Exception:
+            if inhibit_motion:
+                MOTION_INHIBIT_FILE.unlink(missing_ok=True)
+            raise
 
     def save_and_stop_explore(self) -> dict[str, object]:
         state = self.status("explore", set())["state"]
@@ -797,6 +845,11 @@ class ServiceManager:
                 except RuntimeError as error: errors.append({"service": service_id, "error": str(error)})
         return {"stopped": stopped, "errors": errors}
 
+    def reboot_minimal_once(self) -> dict[str, object]:
+        payload = self.arm_one_shot_minimal_boot()
+        subprocess.Popen(["/usr/bin/bash", "-lc", "sleep 1; sudo /sbin/reboot"], start_new_session=True)
+        return {"armed": payload, "rebooting": True}
+
 
 MANAGER = ServiceManager()
 
@@ -834,6 +887,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, MANAGER.set_autostart(parts[2], bool(body.get("enabled"))))
             if parts == ["v1", "network", "modes"]: return self._json(200, MANAGER.set_network_mode(str(body.get("adapter", "")), str(body.get("mode", ""))))
             if parts == ["v1", "profiles", "standard", "start"]: return self._json(200, MANAGER.start_profile("standard"))
+            if parts == ["v1", "profiles", "minimal-once", "reboot"]: return self._json(200, MANAGER.reboot_minimal_once())
             if parts == ["v1", "stack", "stop"] and body.get("confirm") is True: return self._json(200, MANAGER.stop_stack())
             if parts == ["v1", "explore", "save-stop"]: return self._json(200, MANAGER.save_and_stop_explore())
             self._json(404, {"error": "Not found"})
@@ -847,8 +901,13 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     GRAPH.start()
     server = ThreadingHTTPServer(("127.0.0.1", 8766), Handler)
-    ordered_autostart = [service_id for service_id in STANDARD_PROFILE if service_id in MANAGER.autostart]
-    ordered_autostart.extend(sorted(MANAGER.autostart - set(ordered_autostart)))
+    one_shot = MANAGER._load_one_shot_boot_profile()
+    if one_shot is not None:
+        ordered_autostart = list(one_shot)
+        MANAGER._clear_one_shot_boot_profile()
+    else:
+        ordered_autostart = [service_id for service_id in STANDARD_PROFILE if service_id in MANAGER.autostart]
+        ordered_autostart.extend(sorted(MANAGER.autostart - set(ordered_autostart)))
     for service_id in ordered_autostart:
         try: MANAGER.start(service_id)
         except RuntimeError: pass

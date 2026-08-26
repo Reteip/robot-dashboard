@@ -37,6 +37,8 @@ ApplicationWindow {
     property bool statusButtonPressed: false
     property bool standardStartBusy: false
     property string standardBusyAction: ""
+    property string pendingServiceId: ""
+    property string pendingServiceAction: ""
     property string lightPreset: "auto"
     property int lightBrightness: 100
     property bool mapSaveBusy: false
@@ -185,8 +187,14 @@ ApplicationWindow {
         })
     }
     function serviceAction(id, action) {
+        if (pendingServiceId.length > 0) return
+        pendingServiceId = id
+        pendingServiceAction = action
+        notice = (action === "start" ? "Starting " : action === "stop" ? "Stopping " : "Restarting ") + id + "…"
         var path = id === "save_map" && action === "start" ? "/api/map/save" : "/api/services/" + encodeURIComponent(id) + "/" + action
         request(path, "POST", {}, function(data, error) {
+            pendingServiceId = ""
+            pendingServiceAction = ""
             notice = error ? (id + " · " + error) : (id === "save_map" ? "Map saved · " + ((data || {}).yaml || "~/map/latest.yaml") : id + " · " + action.toUpperCase())
             refreshServices()
         })
@@ -205,6 +213,18 @@ ApplicationWindow {
             standardStartBusy = false
             standardBusyAction = ""
             notice = error ? ("Standard " + action + " failed · " + error) : (action === "stop" ? "Robot stack stopped" : "Standard robot services " + (action === "restart" ? "restarted" : "started"))
+            refreshServices()
+        })
+    }
+    function rebootMinimalOnce() {
+        if (standardStartBusy) return
+        standardStartBusy = true
+        standardBusyAction = "Rebooting"
+        notice = "Arming one-time minimal startup and rebooting…"
+        request("/api/reboot/minimal-once", "POST", {}, function(_, error) {
+            standardStartBusy = false
+            standardBusyAction = ""
+            notice = error ? ("Minimal reboot failed · " + error) : "Rebooting into one-time minimal startup mode…"
             refreshServices()
         })
     }
@@ -546,6 +566,8 @@ ApplicationWindow {
             services: app.services; cyan: app.cyan; mint: app.mint
             standardStartBusy: app.standardStartBusy
             standardBusyAction: app.standardBusyAction
+            pendingServiceId: app.pendingServiceId
+            pendingServiceAction: app.pendingServiceAction
             onOpenService: app.openService(service)
             onOpenMode: app.openMode(title, serviceIds)
             onServiceAction: app.serviceAction(serviceId, action)
@@ -553,6 +575,7 @@ ApplicationWindow {
             onRestartStandard: app.standardStackAction("restart")
             onStopStack: app.standardStackAction("stop")
             onOpenLights: { lightDialog.selectedPreset = app.lightPreset; lightDialog.brightness = app.lightBrightness; lightDialog.open() }
+            onRebootMinimalOnce: app.rebootMinimalOnce()
         }
     }
     LightDialog {
@@ -670,15 +693,20 @@ ApplicationWindow {
                         }
                         Button { id: actionButton; z: 1; anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter; width: 92; height: 46
                             property bool mappingReady: modelData.group !== "mapping_action" || app.mappingActionReady(modelData.id)
-                            enabled: mappingReady && !(modelData.id === "save_map" && app.mapSaveBusy) && !["starting", "stopping", "unavailable"].includes(modelData.state)
+                            property bool actionBusy: app.pendingServiceId === modelData.id
+                            enabled: mappingReady && !actionBusy && !(modelData.id === "save_map" && app.mapSaveBusy) && !["starting", "stopping", "unavailable"].includes(modelData.state)
                             property bool canStart: modelData.state === "stopped" || modelData.state === "failed"
-                            text: modelData.id === "save_map" && app.mapSaveBusy ? "SAVING…" : (modelData.group === "mapping_action" ? (mappingReady ? "▶ SAVE" : "WAIT") : (canStart ? "▶ START" : "■ STOP"))
+                            text: actionBusy ? (app.pendingServiceAction === "start" ? "STARTING…" : app.pendingServiceAction === "stop" ? "STOPPING…" : "WORKING…") : modelData.id === "save_map" && app.mapSaveBusy ? "SAVING…" : (modelData.group === "mapping_action" ? (mappingReady ? "▶ SAVE" : "WAIT") : (canStart ? "▶ START" : "■ STOP"))
+                            scale: down ? 0.95 : 1.0
+                            Behavior on scale { NumberAnimation { duration: 70 } }
                             onClicked: {
                                 if (modelData.id === "save_map") app.saveMap()
                                 else app.serviceAction(modelData.id, canStart ? "start" : "stop")
                             }
                             contentItem: Text { text: parent.text; color: parent.enabled ? app.serviceColor(modelData.state) : "#607786"; font.pixelSize: 10; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                            background: Rectangle { radius: 8; color: "#0a2335"; border.color: parent.enabled ? app.serviceColor(modelData.state) : "#405464" }
+                            background: Rectangle { radius: 8; color: actionButton.actionBusy || actionButton.down ? "#087fca" : "#0a2335"; border.width: actionButton.actionBusy ? 2 : 1; border.color: actionButton.actionBusy ? "#b9eaff" : (parent.enabled ? app.serviceColor(modelData.state) : "#405464")
+                                SequentialAnimation on opacity { running: actionButton.actionBusy; loops: Animation.Infinite; NumberAnimation { to: 0.72; duration: 420 } NumberAnimation { to: 1; duration: 420 } }
+                            }
                         }
                     }
                 }

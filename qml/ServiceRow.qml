@@ -6,6 +6,8 @@ Rectangle {
     property var service: ({})
     property color stateColor: "#8098a8"
     property string icon: "•"
+    property bool busy: false
+    property string busyAction: ""
     signal openRequested()
     signal actionRequested(string action)
 
@@ -16,6 +18,7 @@ Rectangle {
     border.color: stateColor === "#8098a8" ? "#1b4058" : Qt.rgba(stateColor.r, stateColor.g, stateColor.b, .56)
     function startable() { return service.state === "stopped" || service.state === "failed" }
     function actionLabel() {
+        if (busy) return busyAction === "start" ? "STARTING…" : busyAction === "stop" ? "STOPPING…" : "WORKING…"
         if (service.state === "unavailable") return "UNAVAILABLE"
         if (service.group === "mapping_action" && service.state === "stopped") return "▶ RUN"
         if (service.state === "starting") return "STARTING…"
@@ -34,10 +37,14 @@ Rectangle {
         }
     }
     Button { z: 1; anchors.right: parent.right; anchors.rightMargin: 9; anchors.verticalCenter: parent.verticalCenter; width: 118; height: 45
-        enabled: !["starting", "stopping", "unavailable"].includes(row.service.state)
+        enabled: !row.busy && !["starting", "stopping", "unavailable"].includes(row.service.state)
         text: row.actionLabel()
+        scale: down ? 0.95 : 1.0
+        Behavior on scale { NumberAnimation { duration: 70 } }
         onClicked: row.actionRequested(row.startable() ? "start" : "stop")
         contentItem: Text { text: parent.text; color: parent.enabled ? row.stateColor : "#607786"; font.pixelSize: 11; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-        background: Rectangle { radius: 8; color: row.startable() ? "#0a2235" : "#0b2826"; border.color: parent.enabled ? row.stateColor : "#405464" }
+        background: Rectangle { radius: 8; color: row.busy || parent.down ? "#087fca" : (row.startable() ? "#0a2235" : "#0b2826"); border.width: row.busy ? 2 : 1; border.color: row.busy ? "#b9eaff" : (parent.enabled ? row.stateColor : "#405464")
+            SequentialAnimation on opacity { running: row.busy; loops: Animation.Infinite; NumberAnimation { to: 0.72; duration: 420 } NumberAnimation { to: 1; duration: 420 } }
+        }
     }
 }

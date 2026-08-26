@@ -133,6 +133,19 @@ class NativeFrontendContractTests(unittest.TestCase):
             main,
         )
 
+    def test_service_start_buttons_show_immediate_busy_feedback(self):
+        main = self.source("Main.qml")
+        services = self.source("ServicesView.qml")
+        row = self.source("ServiceRow.qml")
+        self.assertIn('property string pendingServiceId: ""', main)
+        self.assertIn('pendingServiceId = id', main)
+        self.assertIn('"STARTING…"', main)
+        self.assertIn('SequentialAnimation on opacity', main)
+        self.assertIn('pendingServiceId: app.pendingServiceId', main)
+        self.assertIn('busy: root.pendingServiceId === modelData.id', services)
+        self.assertIn('property bool busy: false', row)
+        self.assertIn('scale: down ? 0.95 : 1.0', row)
+
     def test_explore_popup_shows_live_camera_beside_map(self):
         main = self.source("Main.qml")
         self.assertIn('text: "LIVE CAMERA"', main)

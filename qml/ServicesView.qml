@@ -9,6 +9,8 @@ Item {
     property color mint: "#57db8e"
     property bool standardStartBusy: false
     property string standardBusyAction: ""
+    property string pendingServiceId: ""
+    property string pendingServiceAction: ""
     signal openService(var service)
     signal openMode(string title, var serviceIds)
     signal serviceAction(string serviceId, string action)
@@ -16,6 +18,7 @@ Item {
     signal restartStandard()
     signal stopStack()
     signal openLights()
+    signal rebootMinimalOnce()
 
     readonly property var coreIds: ["controller", "base", "odometry", "robot_model", "arm"]
     readonly property var aiIds: ["mcp", "vision", "arm_intelligence", "asr", "openclaw_gateway", "openclaw_bridge"]
@@ -83,20 +86,24 @@ Item {
                     contentItem: Text { text: parent.text; color: "#ffe7a0"; font.pixelSize: 12; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                     background: Rectangle { radius: 9; color: "#2c2817"; border.color: "#b69536" }
                 }
+                Button { Layout.preferredWidth: 240; Layout.preferredHeight: 46; text: "⭮  REBOOT MINIMAL (ONCE)"; enabled: !root.standardStartBusy; onClicked: root.rebootMinimalOnce()
+                    contentItem: Text { text: parent.text; color: "#ffd7d7"; font.pixelSize: 11; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    background: Rectangle { radius: 9; color: "#2a1820"; border.color: "#d46666" }
+                }
             }
         }
         RowLayout { Layout.fillWidth: true; Layout.fillHeight: true; spacing: 12
             ConsolePanel { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 620; title: "ROBOT CORE"; tag: root.healthy(root.coreIds); accent: root.cyan
                 Column { anchors.fill: parent; spacing: 7
                     Repeater { model: root.rows(root.coreIds)
-                        delegate: ServiceRow { width: parent.width; service: modelData; stateColor: root.color(modelData.state); icon: root.iconMap[modelData.id] || "•"; onOpenRequested: root.openService(modelData); onActionRequested: root.serviceAction(modelData.id, action) }
+                        delegate: ServiceRow { width: parent.width; service: modelData; stateColor: root.color(modelData.state); icon: root.iconMap[modelData.id] || "•"; busy: root.pendingServiceId === modelData.id; busyAction: root.pendingServiceAction; onOpenRequested: root.openService(modelData); onActionRequested: root.serviceAction(modelData.id, action) }
                     }
                 }
             }
             ConsolePanel { Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 620; title: "AI & VOICE"; tag: root.healthy(root.aiIds); accent: "#8ac8f0"
                 Column { anchors.fill: parent; spacing: 7
                     Repeater { model: root.rows(root.aiIds)
-                        delegate: ServiceRow { width: parent.width; service: modelData; stateColor: root.color(modelData.state); icon: root.iconMap[modelData.id] || "•"; onOpenRequested: root.openService(modelData); onActionRequested: root.serviceAction(modelData.id, action) }
+                        delegate: ServiceRow { width: parent.width; service: modelData; stateColor: root.color(modelData.state); icon: root.iconMap[modelData.id] || "•"; busy: root.pendingServiceId === modelData.id; busyAction: root.pendingServiceAction; onOpenRequested: root.openService(modelData); onActionRequested: root.serviceAction(modelData.id, action) }
                     }
                 }
             }

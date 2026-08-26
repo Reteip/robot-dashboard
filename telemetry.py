@@ -36,6 +36,9 @@ TRACKING_IMAGE = Path(os.environ.get("M3_TRACKING_IMAGE", "/tmp/m3-dashboard-tra
 CAMERA_IMAGE = Path(os.environ.get("M3_CAMERA_IMAGE", "/tmp/m3-dashboard-camera.jpg"))
 DASHBOARD_TTS_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_TTS_REQUEST_DIR", "/tmp/m3-dashboard-tts-requests"))
 DASHBOARD_MOTION_REQUEST_DIR = Path(os.environ.get("M3_DASHBOARD_MOTION_REQUEST_DIR", "/tmp/m3-dashboard-motion-requests"))
+MOTION_INHIBIT_FILE = Path(os.environ.get(
+    "M3_MOTION_INHIBIT_FILE", Path.home() / ".local/state/m3pro/services/motion-inhibit"
+))
 DASHBOARD_LIGHT_STATE = Path(os.environ.get(
     "M3_DASHBOARD_LIGHT_STATE", Path.home() / ".local/state/m3pro/dashboard-light.json"
 ))
@@ -610,6 +613,12 @@ class TelemetryNode(Node):
     def update_angry_wiggle(self) -> None:
         """Consume one local request and run a guarded, cancellable pulse."""
         now = time.monotonic()
+        if MOTION_INHIBIT_FILE.exists():
+            self.stop_angry_wiggle()
+            if DASHBOARD_MOTION_REQUEST_DIR.is_dir():
+                for request_path in DASHBOARD_MOTION_REQUEST_DIR.glob("*.json"):
+                    request_path.unlink(missing_ok=True)
+            return
         if self.wiggle_started is not None:
             elapsed = now - self.wiggle_started
             if self.wiggle_action.startswith("talk-"):

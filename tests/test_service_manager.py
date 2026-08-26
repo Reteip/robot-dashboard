@@ -126,6 +126,52 @@ class ServiceCatalogTests(unittest.TestCase):
             definition = service_manager.CATALOG[service_id]
             self.assertTrue(exclusive - {service_id} <= set(definition.conflicts))
 
+    def test_explore_start_brings_up_stopped_dependencies_first(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+            states = {
+                "controller": "stopped",
+                "base": "running",
+                "odometry": "running",
+                "model_tf": "running",
+            }
+
+            def status(service_id, *_args):
+                return {"state": states.get(service_id, "stopped")}
+
+            def start(service_id):
+                states[service_id] = "starting"
+                return {"id": service_id, "state": "starting"}
+
+            inhibit = Path(directory) / "motion-inhibit"
+            with mock.patch.object(service_manager, "MOTION_INHIBIT_FILE", inhibit), \
+                 mock.patch.object(manager, "status", side_effect=status), \
+                 mock.patch.object(manager, "start", side_effect=start) as start_mock:
+                result = manager.action("explore", "start")
+
+            self.assertEqual("starting", result["state"])
+            self.assertEqual(
+                [mock.call("controller"), mock.call("explore")],
+                start_mock.call_args_list,
+            )
+            self.assertTrue(inhibit.is_file())
+
+    def test_explore_start_rejects_unhealthy_dependency(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+
+            def status(service_id, *_args):
+                return {"state": "degraded" if service_id == "controller" else "running"}
+
+            inhibit = Path(directory) / "motion-inhibit"
+            with mock.patch.object(service_manager, "MOTION_INHIBIT_FILE", inhibit), \
+                 mock.patch.object(manager, "status", side_effect=status), \
+                 mock.patch.object(manager, "start") as start_mock:
+                with self.assertRaisesRegex(RuntimeError, "controller is degraded"):
+                    manager.action("explore", "start")
+            start_mock.assert_not_called()
+            self.assertFalse(inhibit.exists())
+
     def test_status_distinguishes_owned_external_degraded_and_stopped(self):
         with tempfile.TemporaryDirectory() as directory:
             manager = service_manager.ServiceManager(Path(directory))

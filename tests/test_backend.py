@@ -135,6 +135,25 @@ class TelemetryMathTests(unittest.TestCase):
                 telemetry.TelemetryNode.update_dashboard_light(collector)
             self.assertEqual(1, collector.dashboard_light_pub.publish.call_count)
 
+    def test_motion_inhibit_stops_gesture_and_discards_requests(self):
+        class Collector:
+            wiggle_started = 1.0
+            stop_angry_wiggle = mock.Mock()
+
+        collector = Collector()
+        with tempfile.TemporaryDirectory() as directory:
+            inhibit = Path(directory) / "motion-inhibit"
+            inhibit.write_text("explore\n")
+            requests = Path(directory) / "requests"
+            requests.mkdir()
+            request = requests / "gesture.json"
+            request.write_text("{}")
+            with mock.patch.object(telemetry, "MOTION_INHIBIT_FILE", inhibit), \
+                 mock.patch.object(telemetry, "DASHBOARD_MOTION_REQUEST_DIR", requests):
+                telemetry.TelemetryNode.update_angry_wiggle(collector)
+            collector.stop_angry_wiggle.assert_called_once()
+            self.assertFalse(request.exists())
+
     def test_manual_light_turns_off_for_standby_and_restores_selection(self):
         class Display:
             standby = True
