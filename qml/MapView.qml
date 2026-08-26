@@ -9,6 +9,7 @@ Rectangle {
     property bool saveSucceeded: false
     property string saveMessage: ""
     property bool navigationMode: false
+    property bool showRobotPose: navigationMode
     property string placementMode: "goal"
     property string navigationMessage: ""
     property var waypoints: []
@@ -58,8 +59,8 @@ Rectangle {
     }
     Text {
         anchors.right: parent.right; anchors.rightMargin: 14; y: 13
-        text: !map.available ? "○ WAITING FOR /map" : (root.navigationMode ? (root.robotPose.available ? "● LOCALIZED" : "○ SET START") : "● RECORDING")
-        color: map.available && (!root.navigationMode || root.robotPose.available) ? root.accent : "#f0ae36"
+        text: !map.available ? "○ WAITING FOR /map" : (root.navigationMode ? (root.robotPose.available ? "● LOCALIZED" : "○ SET START") : root.showRobotPose ? (root.robotPose.available ? "● ROBOT TRACKED" : "○ WAITING FOR POSE") : "● RECORDING")
+        color: map.available && (!root.showRobotPose || root.robotPose.available) ? root.accent : "#f0ae36"
         font.pixelSize: 10; font.bold: true
     }
     Rectangle {
@@ -137,7 +138,7 @@ Rectangle {
             }
             Rectangle {
                 property var displayPoint: root.normalizedPoint(root.robotPose)
-                visible: root.navigationMode && root.robotPose.available
+                visible: root.showRobotPose && root.robotPose.available
                 x: displayPoint.x * mapSurface.width - width / 2
                 y: displayPoint.y * mapSurface.height - height / 2
                 width: 28; height: 28; radius: 14; color: "#e9f8ff"; border.color: "#24b8ff"; border.width: 3

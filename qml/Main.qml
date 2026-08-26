@@ -624,6 +624,7 @@ ApplicationWindow {
                 map: app.value("telemetry.map", ({})); accent: app.mint
                 saving: app.mapSaveBusy; saveSucceeded: app.mapSaveSucceeded; saveMessage: app.mapSaveMessage
                 navigationMode: app.selectedModeTitle === "NAVIGATION"; placementMode: app.navigationPlacement; navigationMessage: app.navigationMessage
+                showRobotPose: app.selectedModeTitle === "NAVIGATION" || app.selectedModeTitle === "EXPLORE"
                 waypoints: app.navigationWaypoints; startMarker: app.navigationStartMarker; goalMarker: app.navigationGoalMarker
                 robotPose: app.value("telemetry.map_pose", ({})); navigationPath: app.value("telemetry.navigation_path", ({})); navigationLocalPath: app.value("telemetry.navigation_local_path", ({})); navigationState: app.value("telemetry.navigation", ({}))
                 savedItems: app.navigationLibrary

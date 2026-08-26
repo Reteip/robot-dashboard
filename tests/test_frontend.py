@@ -148,10 +148,14 @@ class NativeFrontendContractTests(unittest.TestCase):
 
     def test_explore_popup_shows_live_camera_beside_map(self):
         main = self.source("Main.qml")
+        map_view = self.source("MapView.qml")
         self.assertIn('text: "LIVE CAMERA"', main)
         self.assertIn('app.value("telemetry.camera", ({})', main)
         self.assertIn('/api/camera.jpg?v=', main)
         self.assertIn('visible: app.selectedModeTitle === "EXPLORE"', main)
+        self.assertIn('showRobotPose: app.selectedModeTitle === "NAVIGATION" || app.selectedModeTitle === "EXPLORE"', main)
+        self.assertIn('visible: root.showRobotPose && root.robotPose.available', map_view)
+        self.assertIn('"● ROBOT TRACKED"', map_view)
         self.assertIn('Timer { interval: 500; running: exploreCamera.visible', main)
         self.assertIn('app.value("telemetry.explore", ({})', main)
         self.assertIn('text: "AREA  "', main)
