@@ -82,8 +82,6 @@ Item {
                             Rectangle { x: -twin.px(.034); y: -twin.px(.012); width: twin.px(.068); height: twin.px(.024); radius: twin.px(.005); color: "#161d21"; border.color: "#ccd4d2"; border.width: 1 }
                             Rectangle { x: -opening - twin.px(.018); y: -twin.px(.087); width: twin.px(.014); height: twin.px(.080); radius: twin.px(.004); color: "#11171b"; border.color: "#dce1de"; border.width: 1 }
                             Rectangle { x: opening + twin.px(.004); y: -twin.px(.087); width: twin.px(.014); height: twin.px(.080); radius: twin.px(.004); color: "#11171b"; border.color: "#dce1de"; border.width: 1 }
-                            Rectangle { x: -opening - twin.px(.018); y: -twin.px(.091); width: twin.px(.042); height: twin.px(.013); radius: twin.px(.003); color: "#141a1e"; border.color: "#dce1de"; border.width: 1 }
-                            Rectangle { x: opening - twin.px(.024); y: -twin.px(.091); width: twin.px(.042); height: twin.px(.013); radius: twin.px(.003); color: "#141a1e"; border.color: "#dce1de"; border.width: 1 }
                             Rectangle { visible: twin.hasEndEffector(); x: -5; y: -twin.px(.105) - 5; width: 10; height: 10; radius: 5; color: twin.mint; border.color: "#d8ffe9"; border.width: 1 }
                         }
                     }
