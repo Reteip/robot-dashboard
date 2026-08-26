@@ -76,9 +76,16 @@ Item {
                         y: -twin.px(.073); rotation: twin.j5 - 90
                         Behavior on rotation { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                         Rectangle { x: -twin.px(.030); y: -twin.px(.048); width: twin.px(.060); height: twin.px(.050); radius: twin.px(.007); color: "#20282c"; border.color: "#d8ddd9"; border.width: 1 }
-                        Item { rotation: -18 - twin.gripper * .28; Rectangle { x: -twin.px(.018); y: -twin.px(.100); width: twin.px(.018); height: twin.px(.075); radius: twin.px(.004); color: "#1a2024"; border.color: "#dce1de"; border.width: 1 } }
-                        Item { rotation: 18 + twin.gripper * .28; Rectangle { x: 0; y: -twin.px(.100); width: twin.px(.018); height: twin.px(.075); radius: twin.px(.004); color: "#1a2024"; border.color: "#dce1de"; border.width: 1 } }
-                        Rectangle { visible: twin.hasEndEffector(); x: -5; y: -twin.px(.180) - 5; width: 10; height: 10; radius: 5; color: twin.mint; border.color: "#d8ffe9"; border.width: 1 }
+                        Item {
+                            y: -twin.px(.044); rotation: -8
+                            property real opening: Math.max(twin.px(.012), Math.min(twin.px(.030), twin.px(.014) + Math.abs(twin.gripper) * twin.px(.0018)))
+                            Rectangle { x: -twin.px(.034); y: -twin.px(.012); width: twin.px(.068); height: twin.px(.024); radius: twin.px(.005); color: "#161d21"; border.color: "#ccd4d2"; border.width: 1 }
+                            Rectangle { x: -opening - twin.px(.018); y: -twin.px(.087); width: twin.px(.014); height: twin.px(.080); radius: twin.px(.004); color: "#11171b"; border.color: "#dce1de"; border.width: 1 }
+                            Rectangle { x: opening + twin.px(.004); y: -twin.px(.087); width: twin.px(.014); height: twin.px(.080); radius: twin.px(.004); color: "#11171b"; border.color: "#dce1de"; border.width: 1 }
+                            Rectangle { x: -opening - twin.px(.018); y: -twin.px(.091); width: twin.px(.042); height: twin.px(.013); radius: twin.px(.003); color: "#141a1e"; border.color: "#dce1de"; border.width: 1 }
+                            Rectangle { x: opening - twin.px(.024); y: -twin.px(.091); width: twin.px(.042); height: twin.px(.013); radius: twin.px(.003); color: "#141a1e"; border.color: "#dce1de"; border.width: 1 }
+                            Rectangle { visible: twin.hasEndEffector(); x: -5; y: -twin.px(.105) - 5; width: 10; height: 10; radius: 5; color: twin.mint; border.color: "#d8ffe9"; border.width: 1 }
+                        }
                     }
                 }
             }
