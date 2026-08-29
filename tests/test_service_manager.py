@@ -84,11 +84,9 @@ class ServiceCatalogTests(unittest.TestCase):
                 manager._recover_controller_clock(12.0)
             stop.assert_called_once_with("controller")
             start.assert_called_once_with("controller")
-            with mock.patch("service_manager.subprocess.run") as run:
+            with mock.patch.object(service_manager.GRAPH, "publish_zero_motion", return_value=True) as publish:
                 manager._safe_zero_motion()
-            command = run.call_args.args[0][-1]
-            self.assertIn("topic pub -r 20", command)
-            self.assertNotIn("--once", command)
+            publish.assert_called_once()
 
     def test_save_and_stop_explore_always_stops_after_save_attempts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -352,14 +350,30 @@ class ServiceCatalogTests(unittest.TestCase):
         finally:
             service_manager.CATALOG.pop(definition.id, None)
 
-    def test_motion_stop_publishes_zero_before_termination(self):
+    def test_motion_stop_publishes_zero_before_and_after_termination(self):
         with tempfile.TemporaryDirectory() as directory:
             manager = service_manager.ServiceManager(Path(directory))
-            with mock.patch.object(manager, "_owned_pid", side_effect=[222, None]), \
-                 mock.patch.object(manager, "_safe_zero_motion") as zero, \
-                 mock.patch("service_manager.os.killpg", side_effect=ProcessLookupError), \
+            events = []
+
+            def terminate(*_args):
+                events.append("terminate")
+                raise ProcessLookupError
+
+            with mock.patch.object(manager, "_owned_pid", return_value=222), \
+                 mock.patch.object(manager, "_safe_zero_motion", side_effect=lambda: events.append("zero")), \
+                 mock.patch("service_manager.os.killpg", side_effect=terminate), \
                  mock.patch.object(manager, "status", return_value={"state": "stopped"}):
                 manager.stop("arm")
+            self.assertEqual(["zero", "terminate", "zero"], events)
+
+    def test_motion_stop_zeroes_even_when_parent_process_is_already_gone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+            with mock.patch.object(manager, "_owned_pid", return_value=None), \
+                 mock.patch.object(manager, "_external_pid", return_value=None), \
+                 mock.patch.object(manager, "_safe_zero_motion") as zero, \
+                 mock.patch.object(manager, "status", return_value={"state": "stopped"}):
+                manager.stop("explore")
             zero.assert_called_once()
 
     def test_bundle_start_and_stop_controls_each_child(self):

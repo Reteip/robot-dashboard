@@ -19,6 +19,7 @@ from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from queue import Empty, Queue
 from urllib.parse import unquote
 
 
@@ -153,6 +154,7 @@ class RosGraphMonitor:
         self.mode = "starting"
         self.error = ""
         self.stopping = threading.Event()
+        self.zero_motion_requests: Queue[threading.Event] = Queue()
 
     @staticmethod
     def _query() -> set[str]:
@@ -168,12 +170,30 @@ class RosGraphMonitor:
         try:
             os.environ.setdefault("ROS_DOMAIN_ID", "30")
             import rclpy
+            from geometry_msgs.msg import Twist
             rclpy.init(args=None)
             node = rclpy.create_node("m3_service_health_monitor")
+            zero_motion_publisher = node.create_publisher(Twist, "/cmd_vel", 10)
             with self.lock: self.mode = "rclpy"
             try:
+                next_graph_update = 0.0
                 while not self.stopping.is_set():
-                    rclpy.spin_once(node, timeout_sec=0.1)
+                    rclpy.spin_once(node, timeout_sec=0.05)
+                    requests = []
+                    while True:
+                        try:
+                            requests.append(self.zero_motion_requests.get_nowait())
+                        except Empty:
+                            break
+                    if requests:
+                        for _ in range(20):
+                            zero_motion_publisher.publish(Twist())
+                            rclpy.spin_once(node, timeout_sec=0.05)
+                        for request in requests:
+                            request.set()
+                    monotonic_now = time.monotonic()
+                    if monotonic_now < next_graph_update:
+                        continue
                     names = {f"{namespace.rstrip('/')}/{name}" if namespace != "/" else f"/{name}" for name, namespace in node.get_node_names_and_namespaces()}
                     now = time.time()
                     topics = {}
@@ -183,7 +203,7 @@ class RosGraphMonitor:
                     with self.lock:
                         self.nodes = names
                         self.topics = topics
-                    self.stopping.wait(5)
+                    next_graph_update = monotonic_now + 5.0
             finally:
                 node.destroy_node()
                 rclpy.shutdown()
@@ -198,6 +218,11 @@ class RosGraphMonitor:
 
     def start(self) -> None:
         threading.Thread(target=self._run, name="service-ros-graph-monitor", daemon=True).start()
+
+    def publish_zero_motion(self, timeout: float = 3.0) -> bool:
+        request = threading.Event()
+        self.zero_motion_requests.put(request)
+        return request.wait(timeout)
 
     def snapshot(self) -> set[str]:
         with self.lock: return set(self.nodes)
@@ -678,6 +703,8 @@ class ServiceManager:
         return {"services": services, "healthy": healthy, "total": len(primary), "state": overall, "health_monitor": GRAPH.diagnostic(), "timestamp": int(time.time())}
 
     def _safe_zero_motion(self) -> None:
+        if GRAPH.publish_zero_motion():
+            return
         try:
             subprocess.run(["bash", "-lc", ROS_PREFIX + "timeout 2 ros2 topic pub -r 20 /cmd_vel geometry_msgs/msg/Twist '{}' >/dev/null 2>&1"], timeout=3, check=False)
         except (OSError, subprocess.TimeoutExpired):
@@ -756,15 +783,18 @@ class ServiceManager:
             if definition.children:
                 if definition.motion_critical: self._safe_zero_motion()
                 for child_id in reversed(definition.children): self.stop(child_id)
+                if definition.motion_critical: self._safe_zero_motion()
                 return self.status(service_id, set())
+            if definition.motion_critical:
+                # Zero before looking up ownership: a crashed launch parent can
+                # leave a motor command active even though no managed PID remains.
+                self._safe_zero_motion()
             pid = self._owned_pid(service_id)
             external_pid = None if pid else self._external_pid(definition.process_pattern)
             if not pid and not external_pid:
                 if service_id == "explore":
                     MOTION_INHIBIT_FILE.unlink(missing_ok=True)
                 return self.status(service_id, set())
-            if definition.motion_critical:
-                self._safe_zero_motion()
             external_pgid = None
             if pid:
                 process = self.processes.get(service_id)
@@ -813,6 +843,10 @@ class ServiceManager:
             # intentional stop, not a service crash; a concurrent status poll
             # may have observed the non-zero signal return code meanwhile.
             self.failures.pop(service_id, None)
+            if definition.motion_critical:
+                # The stopped publisher may have queued one last command after
+                # the first burst. Zero again only after its process is gone.
+                self._safe_zero_motion()
             if service_id == "explore":
                 MOTION_INHIBIT_FILE.unlink(missing_ok=True)
             return self.status(service_id, set())
