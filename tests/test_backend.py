@@ -593,6 +593,66 @@ class TelemetryMathTests(unittest.TestCase):
             server.navigation_preflight(True)
         self.assertIn("Pose spread is too wide to drive on", str(raised.exception))
 
+    def test_low_battery_asks_to_dock_but_never_interrupts_a_task(self):
+        low = dict(pending=False, navigation_active=True, localization_trusted=True, docking_available=True)
+        action, reason = server.dock_battery_decision(22.0, **low)
+        self.assertEqual("request", action)
+        self.assertIn("after the current task", reason)
+
+        # While the task is still running the request just waits.
+        self.assertEqual("none", server.dock_battery_decision(22.0, **{**low, "pending": True})[0])
+        # Once the robot is idle the queued request goes out.
+        self.assertEqual(
+            "dock",
+            server.dock_battery_decision(22.0, **{**low, "pending": True, "navigation_active": False})[0],
+        )
+        # Charging back up retires the request.
+        self.assertEqual("clear", server.dock_battery_decision(80.0, **{**low, "pending": True})[0])
+        self.assertEqual("none", server.dock_battery_decision(80.0, **low)[0])
+
+    def test_critical_battery_docks_only_when_the_robot_knows_where_it_is(self):
+        critical = dict(pending=False, navigation_active=True, localization_trusted=True, docking_available=True)
+        self.assertEqual("dock", server.dock_battery_decision(8.0, **critical)[0])
+
+        # Lost, or with nowhere to dock, it stops instead of wandering.
+        stopped, reason = server.dock_battery_decision(8.0, **{**critical, "localization_trusted": False})
+        self.assertEqual("stop", stopped)
+        self.assertIn("not localized", reason)
+        self.assertEqual("stop", server.dock_battery_decision(8.0, **{**critical, "docking_available": False})[0])
+        # An unknown battery must never trigger anything.
+        self.assertEqual("none", server.dock_battery_decision(None, **critical)[0])
+
+    def test_dock_request_sends_the_marker_pose_to_the_docking_server(self):
+        with map_workspace():
+            server.capture_map_profile("Home")
+            server.save_navigation_item("Dock", "target", {"x": 1.5, "y": -0.5, "yaw": 3.14}, role="dock")
+            with mock.patch.object(server, "navigation_action_available", return_value=True), \
+                 mock.patch.object(server, "navigation_preflight"), \
+                 mock.patch.object(server, "cancel_navigation_actions") as cancel, \
+                 mock.patch("server.subprocess.Popen") as popen:
+                popen.return_value = mock.Mock(poll=mock.Mock(return_value=None), pid=4242)
+                result = server.dock_command("dock")
+
+        command = popen.call_args.args[0]
+        goal = json.loads(command[5])
+        self.assertEqual("Dock", result["dock"])
+        self.assertEqual("/dock_robot", command[3])
+        self.assertEqual("opennav_docking_msgs/action/DockRobot", command[4])
+        self.assertFalse(goal["use_dock_id"])
+        self.assertEqual(server.DOCK_PLUGIN_NAME, goal["dock_type"])
+        self.assertEqual(1.5, goal["dock_pose"]["pose"]["position"]["x"])
+        self.assertTrue(goal["navigate_to_staging_pose"])
+        # Whatever the robot was driving towards is dropped first.
+        cancel.assert_called_once()
+
+    def test_docking_without_a_dock_marker_explains_how_to_set_one(self):
+        with map_workspace():
+            server.capture_map_profile("Home")
+            server.save_navigation_item("Kitchen", "target", {"x": 1, "y": 1, "yaw": 0})
+            with self.assertRaises(RuntimeError) as raised:
+                server.dock_command("dock")
+        self.assertIn("DOCK IS HERE", str(raised.exception))
+
     def test_navigation_path_and_feedback_are_cached(self):
         class Collector:
             data = {"navigation_path": {"sequence": 2}, "navigation": {}}

@@ -59,6 +59,7 @@ ApplicationWindow {
     property var navigationLibrary: []
     property string navigationMapId: ""
     property var mapProfiles: ({})
+    property var dockStatus: ({})
     property bool mapProfileBusy: false
     property string mapProfileMessage: ""
     property string mapProfileConfirmId: ""
@@ -525,12 +526,26 @@ ApplicationWindow {
         selectedModeTitle = title
         selectedModeIds = ids
         if (title === "NAVIGATION") refreshNavigationLibrary()
+        if (title === "NAVIGATION") refreshDockStatus()
         if (title === "NAVIGATION" || title === "MAPPING" || title === "EXPLORE") refreshMapProfiles()
         modeDetail.open()
     }
     function refreshMapProfiles() {
         request("/api/map/profiles", "GET", undefined, function(data, error) {
             if (!error) mapProfiles = data || ({})
+        })
+    }
+    function refreshDockStatus() {
+        request("/api/dock", "GET", undefined, function(data, error) {
+            if (!error) dockStatus = data || ({})
+        })
+    }
+    function dockRobot(action) {
+        request("/api/navigation/" + action, "POST", {}, function(_, error) {
+            navigationMessage = error
+                ? ((action === "dock" ? "Dock" : "Undock") + " failed · " + error)
+                : (action === "dock" ? "Returning to the dock" : "Leaving the dock")
+            refreshDockStatus()
         })
     }
     function mapProfileAction(command, body, describe) {
@@ -814,6 +829,7 @@ ApplicationWindow {
                 waypoints: app.navigationWaypoints; startMarker: app.navigationStartMarker; goalMarker: app.navigationGoalMarker
                 robotPose: app.value("telemetry.map_pose", ({})); navigationPath: app.value("telemetry.navigation_path", ({})); navigationLocalPath: app.value("telemetry.navigation_local_path", ({})); navigationState: app.value("telemetry.navigation", ({}))
                 localization: app.value("telemetry.localization", ({}))
+                dockStatus: app.dockStatus
                 savedItems: app.navigationLibrary
                 onPlacementModeRequested: app.navigationPlacement = mode
                 onMapPoseSelected: app.sendNavigationPoint(normalizedX, normalizedY, headingX, headingY)
@@ -822,6 +838,8 @@ ApplicationWindow {
                 onRunWaypointsRequested: app.runWaypoints()
                 onRunTargetRequested: app.runSelectedTarget()
                 onCancelRequested: app.cancelNavigation()
+                onDockRequested: app.dockRobot("dock")
+                onUndockRequested: app.dockRobot("undock")
                 onSaveRequested: app.saveNavigationItem(kind, name, role, atRobot)
                 onLoadRequested: app.loadNavigationItem(index)
                 onDeleteRequested: app.deleteNavigationItem(index)
@@ -919,6 +937,12 @@ ApplicationWindow {
                 }
             }
         }
+        }
+        Timer {
+            interval: 4000
+            running: modeDetail.visible && app.selectedModeTitle === "NAVIGATION"
+            repeat: true
+            onTriggered: app.refreshDockStatus()
         }
     }
     Dialog {

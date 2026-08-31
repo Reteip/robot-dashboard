@@ -65,6 +65,19 @@ class ServiceCatalogTests(unittest.TestCase):
         # Everyday driving runs the gated house stack, not the vendor launch.
         self.assertIn("house_navigation.launch.py", service_manager.CATALOG["nav2"].command)
         self.assertIn("/localization_gate", service_manager.CATALOG["nav2"].nodes)
+        # Docking is an add-on to navigation, not a replacement for it, and
+        # stays unavailable until the Nav2 docking server is installed.
+        docking = service_manager.CATALOG["docking"]
+        self.assertIn("docking.launch.py", docking.command)
+        self.assertIn("nav2", docking.dependencies)
+        self.assertIn("apriltag", docking.dependencies)
+        self.assertIn("camera", docking.dependencies)
+        self.assertEqual((), docking.conflicts)
+        self.assertTrue(docking.motion_critical)
+        self.assertIn("opennav_docking", service_manager.REQUIRED_PACKAGES["docking"])
+        # Tag detection costs CPU, so it is switched off again on stop.
+        self.assertIn("ControlDetection", docking.stop_command)
+        self.assertIn("command: 2", docking.stop_command)
         self.assertIn("/explore/status", service_manager.HEALTH_TOPICS["explore"])
         self.assertIn("/explore/depth_obstacles", service_manager.HEALTH_TOPICS["explore"])
         self.assertIn("/collision_monitor", service_manager.CATALOG["explore"].nodes)

@@ -62,6 +62,12 @@ MAP_ARTIFACT_SUFFIXES = (".yaml", ".pgm", ".posegraph", ".data", ".pbstream", ".
 # Nodes that hold the live map open. Swapping the raster underneath a running
 # mapper or map server would silently mix two houses together.
 MAP_HOLDING_NODES = ("/slam_toolbox", "/cartographer_node", "/map_server")
+# Name of the dock plugin configured in M3Pro_navigation/param/docking.yaml.
+DOCK_PLUGIN_NAME = os.environ.get("M3_DOCK_PLUGIN", "home_dock")
+# Battery policy: ask for a dock with enough charge left to reach it, and
+# override everything else once the pack is nearly flat.
+DOCK_REQUEST_PERCENT = float(os.environ.get("M3_DOCK_REQUEST_PERCENT", "25"))
+DOCK_CRITICAL_PERCENT = float(os.environ.get("M3_DOCK_CRITICAL_PERCENT", "10"))
 NAVIGATION_LIBRARY = Path(os.environ.get(
     "M3_NAVIGATION_LIBRARY", Path.home() / ".local/state/m3pro/navigation-library.json"
 ))
@@ -1436,6 +1442,218 @@ def navigation_command(
     raise ValueError("Unknown navigation action")
 
 
+def dock_command(action: str) -> dict[str, object]:
+    """Send the robot to its charging dock, or release it from one.
+
+    The dock marker carries the pose, so the docking server needs no dock
+    database: the goal states where this house's dock is and which plugin
+    describes it. Nav2 drives to the staging pose in front of the dock
+    under the localization gate, then the docking server takes over for the
+    tag-guided final approach.
+    """
+    global NAVIGATION_GOAL_PROCESS
+    if action == "dock":
+        dock = dock_navigation_item()
+        if dock is None:
+            raise RuntimeError(
+                "No dock is set for this map; park the robot in the dock and press DOCK IS HERE"
+            )
+        point = dock["points"][0]
+        if not navigation_action_available("/dock_robot"):
+            raise RuntimeError("Docking is not ready: start the Charging Dock service")
+        navigation_preflight(True)
+        pose = navigation_pose_payload(float(point["x"]), float(point["y"]), float(point["yaw"]))
+        goal = {
+            "use_dock_id": False,
+            "dock_pose": pose,
+            "dock_type": DOCK_PLUGIN_NAME,
+            "navigate_to_staging_pose": True,
+        }
+        action_name, action_type, label = "/dock_robot", "opennav_docking_msgs/action/DockRobot", "dock request"
+    elif action == "undock":
+        if not navigation_action_available("/undock_robot"):
+            raise RuntimeError("Docking is not ready: start the Charging Dock service")
+        goal = {"dock_type": DOCK_PLUGIN_NAME}
+        action_name, action_type, label = "/undock_robot", "opennav_docking_msgs/action/UndockRobot", "undock request"
+        dock = None
+    else:
+        raise ValueError("Unknown dock action")
+    with NAVIGATION_LOCK:
+        # Docking owns the wheels for the whole approach, so anything the
+        # robot was already driving towards has to be given up first.
+        if NAVIGATION_GOAL_PROCESS is not None and NAVIGATION_GOAL_PROCESS.poll() is None:
+            try: os.killpg(NAVIGATION_GOAL_PROCESS.pid, signal.SIGTERM)
+            except ProcessLookupError: pass
+        cancel_navigation_actions(False)
+        try:
+            log = (ROOT / "data" / "navigation-goal.log").open("a", encoding="utf-8")
+            NAVIGATION_GOAL_PROCESS = subprocess.Popen(
+                ["ros2", "action", "send_goal", action_name, action_type, json.dumps(goal), "--feedback"],
+                cwd=str(ROOT), stdout=log, stderr=subprocess.STDOUT, start_new_session=True, text=True,
+            )
+            log.close()
+        except OSError as error:
+            raise RuntimeError(f"Could not send {label}: {error}") from error
+    return {"ok": True, "action": action, "dock": dock["name"] if dock else None}
+
+
+def dock_battery_decision(
+    percent: float | None,
+    *,
+    pending: bool,
+    navigation_active: bool,
+    localization_trusted: bool,
+    docking_available: bool,
+    request_percent: float = DOCK_REQUEST_PERCENT,
+    critical_percent: float = DOCK_CRITICAL_PERCENT,
+) -> tuple[str, str]:
+    """Decide what a battery level should do about docking.
+
+    Two thresholds, deliberately different in character. The first only
+    *asks*: a low battery queues a dock request and lets whatever the robot
+    is doing finish, because interrupting a task for a battery that still
+    has reserve is worse than waiting. The second overrides: a nearly flat
+    pack cancels the work. Even then the robot only drives to the dock if
+    it actually knows where it is - otherwise it stops where it stands,
+    which is recoverable, rather than groping for a dock it cannot find.
+    """
+    if percent is None:
+        return "none", "battery level unknown"
+    if percent <= critical_percent:
+        if not docking_available:
+            return "stop", f"battery critical at {percent:.0f}% and no dock is reachable"
+        if not localization_trusted:
+            return "stop", f"battery critical at {percent:.0f}% but the robot is not localized"
+        return "dock", f"battery critical at {percent:.0f}%"
+    if percent <= request_percent:
+        if not pending:
+            return "request", f"battery low at {percent:.0f}%; docking after the current task"
+        if navigation_active:
+            return "none", "waiting for the current task to finish before docking"
+        if not docking_available:
+            return "none", "dock requested but the Charging Dock service is not running"
+        if not localization_trusted:
+            return "none", "dock requested but the robot is not localized"
+        return "dock", f"battery low at {percent:.0f}% and the robot is idle"
+    if pending:
+        return "clear", f"battery recovered to {percent:.0f}%"
+    return "none", ""
+
+
+class DockBatteryMonitor:
+    """Turn the battery policy into actual dock requests.
+
+    Runs in the dashboard rather than in ROS on purpose: it needs the dock
+    marker, the map profile it belongs to and the localization quality,
+    which all live here, and it must keep working when no navigation stack
+    is running at all.
+    """
+
+    def __init__(self, poll_interval: float = 20.0) -> None:
+        self.poll_interval = poll_interval
+        self.stopping = threading.Event()
+        self.thread: threading.Thread | None = None
+        self.lock = threading.Lock()
+        self.state: dict[str, object] = {
+            "pending": False, "reason": "", "last_action": "", "last_action_at": 0,
+            "last_error": "", "percent": None,
+        }
+
+    def snapshot(self) -> dict[str, object]:
+        telemetry = robot_telemetry()
+        battery = telemetry.get("battery", {})
+        navigation = telemetry.get("navigation", {})
+        localization = telemetry.get("localization", {})
+        graph = telemetry.get("ros_graph", {})
+        names = graph.get("names", []) if isinstance(graph, dict) else []
+        dock = dock_navigation_item()
+        with self.lock:
+            state = dict(self.state)
+        return {
+            **state,
+            "percent": battery.get("percent") if isinstance(battery, dict) and battery.get("available") else None,
+            "dock": dock["name"] if dock else None,
+            "dock_set": dock is not None,
+            "server_ready": "/docking_server" in names,
+            "localization_trusted": bool(localization.get("trusted")) if isinstance(localization, dict) else False,
+            "navigation_active": isinstance(navigation, dict) and navigation.get("state") in ("accepted", "navigating", "canceling"),
+            "request_percent": DOCK_REQUEST_PERCENT,
+            "critical_percent": DOCK_CRITICAL_PERCENT,
+        }
+
+    def _apply(self, action: str, reason: str) -> None:
+        with self.lock:
+            self.state["reason"] = reason
+            if action == "request":
+                self.state["pending"] = True
+            elif action == "clear":
+                self.state["pending"] = False
+            elif action in ("dock", "stop"):
+                self.state["pending"] = action == "dock"
+                self.state["last_action"] = action
+                self.state["last_action_at"] = int(time.time())
+        if action == "dock":
+            try:
+                dock_command("dock")
+            except (OSError, RuntimeError, ValueError) as error:
+                with self.lock:
+                    self.state["last_error"] = str(error)
+                print(f"Automatic dock failed: {error}", flush=True)
+                return
+            with self.lock:
+                self.state["pending"] = False
+                self.state["last_error"] = ""
+        elif action == "stop":
+            try:
+                navigation_command("cancel")
+            except (OSError, RuntimeError, ValueError) as error:
+                print(f"Critical-battery stop failed: {error}", flush=True)
+
+    def _tick(self) -> None:
+        snapshot = self.snapshot()
+        action, reason = dock_battery_decision(
+            snapshot["percent"],
+            pending=bool(snapshot["pending"]),
+            navigation_active=bool(snapshot["navigation_active"]),
+            localization_trusted=bool(snapshot["localization_trusted"]),
+            docking_available=bool(snapshot["server_ready"] and snapshot["dock_set"]),
+        )
+        # A critical stop is only worth repeating once; re-cancelling a
+        # stationary robot every tick would spam the action servers.
+        if action == "stop" and snapshot.get("last_action") == "stop":
+            with self.lock:
+                self.state["reason"] = reason
+            return
+        if action == "none":
+            with self.lock:
+                self.state["reason"] = reason or self.state["reason"]
+            return
+        self._apply(action, reason)
+
+    def _run(self) -> None:
+        while not self.stopping.is_set():
+            try:
+                self._tick()
+            except Exception as error:  # Never let the battery watchdog die.
+                print(f"Dock battery monitor error: {error}", flush=True)
+            self.stopping.wait(self.poll_interval)
+
+    def start(self) -> None:
+        if self.thread and self.thread.is_alive():
+            return
+        self.stopping.clear()
+        self.thread = threading.Thread(target=self._run, name="dock-battery-monitor", daemon=True)
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stopping.set()
+        if self.thread and self.thread.is_alive():
+            self.thread.join(timeout=max(2, self.poll_interval + 1))
+
+
+DOCK_MONITOR = DockBatteryMonitor()
+
+
 class HistoryBuffer:
     """Store live history in memory and, when configured, durable SQLite."""
 
@@ -2285,6 +2503,15 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        if route == "/api/dock":
+            payload = json.dumps(DOCK_MONITOR.snapshot()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if route == "/api/status":
             payload = json.dumps(status()).encode("utf-8")
             self.send_response(200)
@@ -2474,6 +2701,25 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_error(404)
                     return
                 payload = json.dumps(result).encode("utf-8")
+                status_code = 200
+            except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError) as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 409
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        if route in ("/api/navigation/dock", "/api/navigation/undock"):
+            if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+                self.send_error(415, "Dock control requires application/json")
+                return
+            try:
+                length = min(int(self.headers.get("Content-Length", "0")), 4096)
+                self.rfile.read(length)
+                payload = json.dumps(dock_command(route.rsplit("/", 1)[-1])).encode("utf-8")
                 status_code = 200
             except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError) as error:
                 payload = json.dumps({"error": str(error)}).encode("utf-8")
@@ -2730,6 +2976,7 @@ if __name__ == "__main__":
     TEGRASTATS.start()
     SAMPLER.start()
     STANDBY_IDLE_MONITOR.start()
+    DOCK_MONITOR.start()
 
     def stop_server(_signum: int, _frame: object) -> None:
         raise KeyboardInterrupt
@@ -2742,6 +2989,7 @@ if __name__ == "__main__":
         pass
     finally:
         STANDBY_IDLE_MONITOR.stop()
+        DOCK_MONITOR.stop()
         SAMPLER.stop()
         TEGRASTATS.stop()
         server.server_close()

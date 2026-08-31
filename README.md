@@ -91,6 +91,89 @@ status/feedback interfaces; terminal states automatically return to ready.
 Map saving creates `latest.yaml` and `latest.pgm`. Copy both files when moving a
 map to another robot.
 
+## House maps and markers
+
+A **house map** is a named, reusable snapshot of the live map, and every marker
+belongs to one. This matters because the live raster changes on every save: a
+marker bound to the raster itself is orphaned the moment the house is mapped
+again, whereas a marker bound to a house map survives being refined.
+
+Manage them from the panel beside the map in Mapping, Explore and Navigation:
+
+1. Map the house, save the raster, then enter a name and press **SAVE AS NEW**.
+   The first capture adopts markers that were saved before house maps existed.
+2. Add places with **SAVE PLACE** as usual. They are stored against the active
+   house map in `~/.local/state/m3pro/navigation-library.json`.
+3. Map more of the house later, save the raster, and press **UPDATE MAP**. The
+   profile keeps its identity, so Dishwasher, Play Area and the dock all stay
+   where they were.
+4. **SET DEFAULT** chooses the map restored at boot. Startup only replaces the
+   live map when it is already stored in a profile, so an unsaved survey is
+   never overwritten.
+5. **LOAD** switches houses, and **DELETE** (pressed twice) forgets a map and
+   its markers. Both are refused while Slam Toolbox, Cartographer or the map
+   server still holds the live map.
+
+Profiles live in `~/map/profiles/<id>/` and hold the raster, the Slam Toolbox
+pose graph, any Cartographer pbstream and the Explore metrics, so a loaded map
+can be navigated *and* carried on being mapped.
+
+## Localization confidence
+
+Navigation runs `M3Pro_navigation house_navigation.launch.py`, which brings up
+AMCL, Nav2 and a localization gate wired between the velocity smoother and the
+chassis:
+
+```text
+controller/behaviours -> cmd_vel_nav -> smoother -> cmd_vel_localized
+                                                 -> localization gate -> cmd_vel
+```
+
+Nothing reaches the wheels from a navigation goal without passing the gate, so
+the dashboard, a saved marker and the OpenClaw navigation tool are all covered
+by one check. When AMCL's pose spread exceeds 0.35 m or 0.35 rad, or its pose
+goes stale, the gate publishes a stop instead of the command. Stops always pass
+through, and `allow_in_place_rotation` can permit turning on the spot so AMCL
+can reconverge. The map badge reads **LOCALIZED**, **LOCALIZATION WEAK** or
+**LOCALIZATION LOST** from the same numbers.
+
+## Charging dock
+
+Docking uses the Nav2 docking server (`opennav_docking`) with an AprilTag on the
+dock, started as the **Charging Dock** service alongside Navigation. Nav2 drives
+to a staging pose in front of the dock under the localization gate, then the
+docking server servos on the tag for the final approach — vision is at its most
+reliable exactly where AMCL is least, nose-in against a fixed object.
+
+Setting it up:
+
+1. Print a 36h11 AprilTag and fix it to the dock, facing the robot. Tag `1`
+   maps to TF frame `tag1`; the size is `apriltag.size` in
+   `m3pro_bringup/config/common.yaml` (48 mm by default).
+2. Park the robot in the dock, open Navigation, and press **DOCK IS HERE**. The
+   dock pose is read from the robot's own map pose, which is the most accurate
+   source available, and is stored as the dock marker for that house map.
+3. Start **Charging Dock**. It pulls in Navigation, the camera and the AprilTag
+   detector, and switches tag detection on (it is off by default to save CPU,
+   and is switched back off when the service stops).
+4. Measure the tag mounting offsets into
+   `M3Pro_navigation/param/docking.yaml`. The tuning guide at the top of that
+   file explains each one; `external_detection_translation_x` and
+   `staging_x_offset` are the two that always need setting.
+5. **GO DOCK** returns to the dock and **UNDOCK** backs out of it.
+
+The battery policy returns the robot on its own. Below 25% a dock request is
+queued without interrupting the current task, and it runs once the robot is
+idle. Below 10% the request overrides: motion is cancelled and the robot docks —
+but only if it is localized and the docking server is running. If it is lost, it
+stops where it stands instead of hunting for a dock it cannot find. Thresholds
+come from `M3_DOCK_REQUEST_PERCENT` and `M3_DOCK_CRITICAL_PERCENT`.
+
+This chassis reports pack voltage only, with no current sensor and no wheel
+effort feedback, so arrival is judged by pose (`use_battery_status` and
+`use_stall_detection` are both off). Confirm charging from the battery trend in
+the dashboard rather than from a charge report.
+
 ## RoboEyes-compatible moods
 
 Publish `default`, `happy`, `tired`, `angry`, `laugh`, `confused`, or `blink` on

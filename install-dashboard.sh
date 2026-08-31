@@ -30,6 +30,8 @@ done
 apt_packages=(
     curl python3 qmlscene qml-module-qtqml qml-module-qtquick2 qml-module-qtquick-controls2
     qml-module-qtquick-layouts qml-module-qtquick-window2 gnome-terminal
+    # Nav2 docking server and its plugin interface, used for AprilTag docking.
+    ros-humble-opennav-docking ros-humble-opennav-docking-msgs ros-humble-opennav-docking-core
 )
 missing_apt=()
 for package in "${apt_packages[@]}"; do

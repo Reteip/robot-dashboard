@@ -19,6 +19,7 @@ Rectangle {
     property var goalMarker: ({})
     property var robotPose: ({})
     property var localization: ({})
+    property var dockStatus: ({})
     property var frontiers: []
     property var navigationPath: ({})
     property var navigationLocalPath: ({})
@@ -31,6 +32,8 @@ Rectangle {
     signal runWaypointsRequested()
     signal runTargetRequested()
     signal cancelRequested()
+    signal dockRequested()
+    signal undockRequested()
     signal saveRequested(string kind, string name, string role, bool atRobot)
     signal loadRequested(int index)
     signal deleteRequested(int index)
@@ -333,7 +336,7 @@ Rectangle {
     Row {
         id: librarySelect
         visible: root.navigationMode
-        x: 14; anchors.bottom: navigationStatus.top; anchors.bottomMargin: 7; spacing: 6
+        x: 14; anchors.bottom: dockStatusLine.top; anchors.bottomMargin: 7; spacing: 6
         ComboBox {
             id: savedCombo; width: 280; height: 34
             model: root.savedItems.map(function(item) {
@@ -353,6 +356,32 @@ Rectangle {
             Text { anchors.centerIn: parent; text: "■ CANCEL"; color: "#ff8290"; font.pixelSize: 9; font.bold: true }
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.cancelRequested() }
         }
+        Repeater { model: [["dock", "⌁ GO DOCK"], ["undock", "↥ UNDOCK"]]
+            delegate: Rectangle {
+                width: 104; height: 34; radius: 6; color: "#10402f"
+                property bool ready: root.dockStatus.dock_set && root.dockStatus.server_ready
+                border.color: ready ? root.accent : "#405464"
+                opacity: ready ? 1 : .45
+                Text { anchors.centerIn: parent; text: modelData[1]; color: parent.ready ? "#d8f4e6" : "#607786"; font.pixelSize: 9; font.bold: true }
+                MouseArea {
+                    anchors.fill: parent; enabled: parent.ready; cursorShape: Qt.PointingHandCursor
+                    onClicked: modelData[0] === "dock" ? root.dockRequested() : root.undockRequested()
+                }
+            }
+        }
+    }
+    Text {
+        id: dockStatusLine
+        visible: root.navigationMode
+        x: 14; anchors.bottom: navigationStatus.top; anchors.bottomMargin: 5; width: parent.width - 28
+        text: !root.dockStatus.dock_set
+            ? "No dock set for this map · park in the dock and press DOCK IS HERE"
+            : "DOCK " + root.dockStatus.dock
+                + (root.dockStatus.server_ready ? "" : " · start the Charging Dock service")
+                + (root.dockStatus.pending ? " · RETURN QUEUED" : "")
+                + (root.dockStatus.reason ? " · " + root.dockStatus.reason : "")
+        color: root.dockStatus.pending ? "#f0ae36" : "#7ea2b6"
+        font.pixelSize: 9; font.bold: true; elide: Text.ElideRight
     }
     Text {
         id: navigationStatus

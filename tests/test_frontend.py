@@ -143,6 +143,20 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn('value("telemetry.map_pose", ({}))', main)
         self.assertIn("Robot position unknown · localize before capturing the dock", main)
 
+    def test_dock_controls_report_readiness_before_offering_to_drive(self):
+        main = self.source("Main.qml")
+        map_view = self.source("MapView.qml")
+        self.assertIn("⌁ GO DOCK", map_view)
+        self.assertIn("↥ UNDOCK", map_view)
+        # Both buttons stay disabled until a dock exists and its server runs.
+        self.assertIn("root.dockStatus.dock_set && root.dockStatus.server_ready", map_view)
+        self.assertIn("No dock set for this map · park in the dock and press DOCK IS HERE", map_view)
+        self.assertIn("RETURN QUEUED", map_view)
+        self.assertIn('request("/api/dock"', main)
+        self.assertIn('request("/api/navigation/" + action', main)
+        self.assertIn("onDockRequested: app.dockRobot(\"dock\")", main)
+        self.assertIn("onUndockRequested: app.dockRobot(\"undock\")", main)
+
     def test_navigation_badge_reports_amcl_confidence(self):
         main = self.source("Main.qml")
         map_view = self.source("MapView.qml")
