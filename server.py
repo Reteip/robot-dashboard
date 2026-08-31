@@ -50,6 +50,18 @@ DASHBOARD_LIGHT_STATE = Path(os.environ.get(
 ))
 CHILD_IDENTITY_STATE = Path(os.environ.get("M3_CHILD_IDENTITY_STATE", "/tmp/m3-child-identity.json"))
 MAP_OUTPUT = Path(os.environ.get("M3_MAP_OUTPUT", Path.home() / "map/latest"))
+MAP_PROFILES_DIR = Path(os.environ.get("M3_MAP_PROFILES", MAP_OUTPUT.parent / "profiles"))
+MAP_PROFILE_INDEX = Path(os.environ.get(
+    "M3_MAP_PROFILE_INDEX", Path.home() / ".local/state/m3pro/map-profiles.json"
+))
+# Slam Toolbox writes the raster pair plus a pose graph, Cartographer adds a
+# pbstream, and Explore leaves its metrics. A profile keeps whichever of these
+# the mapper produced, so activating one restores both navigation and the
+# ability to keep refining that same map.
+MAP_ARTIFACT_SUFFIXES = (".yaml", ".pgm", ".posegraph", ".data", ".pbstream", ".metrics.json")
+# Nodes that hold the live map open. Swapping the raster underneath a running
+# mapper or map server would silently mix two houses together.
+MAP_HOLDING_NODES = ("/slam_toolbox", "/cartographer_node", "/map_server")
 NAVIGATION_LIBRARY = Path(os.environ.get(
     "M3_NAVIGATION_LIBRARY", Path.home() / ".local/state/m3pro/navigation-library.json"
 ))
@@ -61,6 +73,7 @@ EYES_LOCK = threading.Lock()
 EYES_PROCESS: subprocess.Popen[str] | None = None
 ACTIVITY_LOCK = threading.Lock()
 LAST_ACTIVITY_MONOTONIC = time.monotonic()
+MAP_PROFILE_LOCK = threading.RLock()
 NAVIGATION_LOCK = threading.Lock()
 NAVIGATION_LIBRARY_LOCK = threading.RLock()
 NAVIGATION_GOAL_PROCESS: subprocess.Popen[str] | None = None
@@ -857,6 +870,262 @@ def save_live_map() -> dict[str, object]:
     return {"ok": True, "yaml": str(yaml_path), "image": str(image_path), "saved_at": int(time.time())}
 
 
+def live_map_path(suffix: str) -> Path:
+    """Path of one artifact in the live working map set (``~/map/latest.*``)."""
+    return MAP_OUTPUT.parent / (MAP_OUTPUT.name + suffix)
+
+
+def map_profile_directory(profile_id: str) -> Path:
+    return MAP_PROFILES_DIR / profile_id
+
+
+def map_profile_slug(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", str(name).strip().lower()).strip("-")
+    return slug[:32] or "map"
+
+
+def read_map_profile_index() -> dict[str, object]:
+    with MAP_PROFILE_LOCK:
+        try:
+            payload = json.loads(MAP_PROFILE_INDEX.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    profiles = payload.get("profiles")
+    return {
+        "version": 1,
+        "active": str(payload.get("active", "")),
+        "default": str(payload.get("default", "")),
+        "profiles": [
+            profile for profile in profiles
+            if isinstance(profile, dict) and profile.get("id")
+        ] if isinstance(profiles, list) else [],
+    }
+
+
+def write_map_profile_index(index: dict[str, object]) -> None:
+    with MAP_PROFILE_LOCK:
+        MAP_PROFILE_INDEX.parent.mkdir(parents=True, exist_ok=True)
+        temporary = MAP_PROFILE_INDEX.with_suffix(".tmp")
+        temporary.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, MAP_PROFILE_INDEX)
+
+
+def find_map_profile(profile_id: str) -> dict[str, object] | None:
+    return next(
+        (profile for profile in read_map_profile_index()["profiles"] if profile.get("id") == profile_id),
+        None,
+    )
+
+
+def active_map_profile_id() -> str:
+    """The profile the live map currently belongs to, empty when unmanaged."""
+    index = read_map_profile_index()
+    active = str(index["active"])
+    return active if any(profile.get("id") == active for profile in index["profiles"]) else ""
+
+
+def map_holding_nodes() -> list[str]:
+    """Nodes that currently hold the live map open, newest telemetry only."""
+    graph = robot_telemetry().get("ros_graph", {})
+    names = graph.get("names", []) if isinstance(graph, dict) else []
+    return [name for name in MAP_HOLDING_NODES if name in names]
+
+
+def require_released_map(action: str) -> None:
+    holders = map_holding_nodes()
+    if holders:
+        raise RuntimeError(
+            f"Stop mapping and navigation before {action}; {', '.join(holders)} still holds the live map"
+        )
+
+
+def copy_map_artifacts(source_name: Path, destination_name: Path) -> list[str]:
+    """Copy every present map artifact between two prefixes, atomically.
+
+    Both sides deliberately keep the same base name, so the ``image:`` line
+    inside the YAML keeps resolving to the PGM beside it and never has to be
+    rewritten.
+    """
+    destination_name.parent.mkdir(parents=True, exist_ok=True)
+    copied = []
+    for suffix in MAP_ARTIFACT_SUFFIXES:
+        source = source_name.parent / (source_name.name + suffix)
+        if not source.is_file():
+            continue
+        destination = destination_name.parent / (destination_name.name + suffix)
+        temporary = destination.with_name(destination.name + ".tmp")
+        shutil.copyfile(source, temporary)
+        os.replace(temporary, destination)
+        copied.append(suffix)
+    return copied
+
+
+def map_profiles() -> dict[str, object]:
+    """Named house maps, with the live set described alongside them."""
+    index = read_map_profile_index()
+    active = active_map_profile_id()
+    profiles = []
+    for profile in index["profiles"]:
+        profile_id = str(profile.get("id"))
+        stored = map_profile_directory(profile_id) / MAP_OUTPUT.name
+        profiles.append({
+            "id": profile_id,
+            "name": str(profile.get("name", profile_id)),
+            "created": int(profile.get("created", 0) or 0),
+            "updated": int(profile.get("updated", 0) or 0),
+            "artifacts": [
+                suffix for suffix in MAP_ARTIFACT_SUFFIXES
+                if (stored.parent / (stored.name + suffix)).is_file()
+            ],
+            "navigable": all(
+                (stored.parent / (stored.name + suffix)).is_file() for suffix in (".yaml", ".pgm")
+            ),
+            "resumable": (stored.parent / (stored.name + ".posegraph")).is_file(),
+            "active": profile_id == active,
+            "default": profile_id == index["default"],
+        })
+    profiles.sort(key=lambda profile: str(profile["name"]).lower())
+    return {
+        "version": 1,
+        "active": active,
+        "default": str(index["default"]),
+        "live_saved": live_map_path(".yaml").is_file() and live_map_path(".pgm").is_file(),
+        "live_digest": live_map_digest(),
+        "held_by": map_holding_nodes(),
+        "profiles": profiles,
+    }
+
+
+def capture_map_profile(name: str = "", profile_id: str = "") -> dict[str, object]:
+    """Snapshot the live map into a named profile, keeping its identity.
+
+    Re-capturing an existing profile is how a house map is refined: the
+    raster and pose graph are replaced but the profile ID never changes, so
+    every marker saved against it survives.
+    """
+    if not live_map_path(".yaml").is_file() or not live_map_path(".pgm").is_file():
+        raise RuntimeError("Save the live map before storing it as a profile")
+    with MAP_PROFILE_LOCK:
+        index = read_map_profile_index()
+        existing = next(
+            (profile for profile in index["profiles"] if profile.get("id") == profile_id),
+            None,
+        ) if profile_id else None
+        if profile_id and existing is None:
+            raise ValueError("Unknown map profile")
+        display_name = " ".join(str(name).split())[:48] or (
+            str(existing["name"]) if existing else ""
+        )
+        if not display_name:
+            raise ValueError("Enter a name for this map")
+        clashing = [
+            profile for profile in index["profiles"]
+            if str(profile.get("name", "")).lower() == display_name.lower()
+            and profile.get("id") != (existing or {}).get("id")
+        ]
+        if clashing:
+            raise ValueError(f"A map named {display_name} already exists")
+        now = int(time.time())
+        if existing is None:
+            slug = map_profile_slug(display_name)
+            taken = {str(profile.get("id")) for profile in index["profiles"]}
+            profile_id = slug if slug not in taken else next(
+                candidate for candidate in (f"{slug}-{suffix}" for suffix in range(2, 100))
+                if candidate not in taken
+            )
+            entry: dict[str, object] = {"id": profile_id, "name": display_name, "created": now}
+            index["profiles"].append(entry)
+        else:
+            entry = existing
+            entry["name"] = display_name
+            profile_id = str(entry["id"])
+        entry["updated"] = now
+        copied = copy_map_artifacts(MAP_OUTPUT, map_profile_directory(profile_id) / MAP_OUTPUT.name)
+        entry["artifacts"] = copied
+        index["active"] = profile_id
+        if not index["default"]:
+            index["default"] = profile_id
+        write_map_profile_index(index)
+        adopted = adopt_unbound_navigation_items(profile_id)
+    return {"ok": True, "profile": entry, "artifacts": copied, "adopted_markers": adopted, "profiles": map_profiles()}
+
+
+def activate_map_profile(profile_id: str) -> dict[str, object]:
+    """Restore a stored profile into the live map set used by Nav2 and Explore."""
+    profile = find_map_profile(profile_id)
+    if profile is None:
+        raise ValueError("Unknown map profile")
+    stored = map_profile_directory(profile_id) / MAP_OUTPUT.name
+    if not (stored.parent / (stored.name + ".yaml")).is_file():
+        raise RuntimeError(f"{profile.get('name', profile_id)} has no saved raster to load")
+    require_released_map("loading a map")
+    with MAP_PROFILE_LOCK:
+        copied = copy_map_artifacts(stored, MAP_OUTPUT)
+        index = read_map_profile_index()
+        index["active"] = profile_id
+        write_map_profile_index(index)
+    return {"ok": True, "profile": profile, "artifacts": copied, "profiles": map_profiles()}
+
+
+def set_default_map_profile(profile_id: str) -> dict[str, object]:
+    """Choose the map loaded at boot and offered first by the dashboard."""
+    if find_map_profile(profile_id) is None:
+        raise ValueError("Unknown map profile")
+    with MAP_PROFILE_LOCK:
+        index = read_map_profile_index()
+        index["default"] = profile_id
+        write_map_profile_index(index)
+    return {"ok": True, "default": profile_id, "profiles": map_profiles()}
+
+
+def delete_map_profile(profile_id: str) -> dict[str, object]:
+    """Forget a stored map together with the markers that only meant
+    something on it. The live map set is never touched."""
+    if find_map_profile(profile_id) is None:
+        raise ValueError("Unknown map profile")
+    with MAP_PROFILE_LOCK:
+        index = read_map_profile_index()
+        if index["active"] == profile_id:
+            require_released_map("deleting the active map")
+        index["profiles"] = [
+            profile for profile in index["profiles"] if profile.get("id") != profile_id
+        ]
+        if index["active"] == profile_id:
+            index["active"] = ""
+        if index["default"] == profile_id:
+            index["default"] = str(index["profiles"][0]["id"]) if index["profiles"] else ""
+        write_map_profile_index(index)
+        shutil.rmtree(map_profile_directory(profile_id), ignore_errors=True)
+        removed = delete_navigation_items_for_profile(profile_id)
+    return {"ok": True, "removed_markers": removed, "profiles": map_profiles()}
+
+
+def ensure_default_map_profile_loaded() -> dict[str, object]:
+    """Put the default house map in place at boot.
+
+    Uncaptured mapping work is never destroyed: the live set is only
+    replaced when it already belongs to a stored profile (so nothing is
+    lost) or when there is no live map at all. A live map that no profile
+    owns is left alone and reported instead, because it is the only copy.
+    """
+    index = read_map_profile_index()
+    default = str(index["default"])
+    if not default or find_map_profile(default) is None:
+        return {"loaded": False, "reason": "no default map profile"}
+    active = active_map_profile_id()
+    if active == default:
+        return {"loaded": False, "reason": "default map already live", "profile": default}
+    if not active and live_map_path(".yaml").is_file():
+        return {"loaded": False, "reason": "live map is not saved to a profile yet", "profile": default}
+    try:
+        activate_map_profile(default)
+    except (OSError, RuntimeError, ValueError) as error:
+        return {"loaded": False, "reason": str(error), "profile": default}
+    return {"loaded": True, "profile": default}
+
+
 def navigation_pose_payload(x: float, y: float, yaw: float) -> dict[str, object]:
     return {
         "header": {"frame_id": "map"},
@@ -869,32 +1138,99 @@ def navigation_pose_payload(x: float, y: float, yaw: float) -> dict[str, object]
 
 def navigation_library() -> dict[str, object]:
     """Load portable named goals and waypoint routes from dashboard state."""
-    empty: dict[str, object] = {"version": 1, "map_id": navigation_map_id(), "items": []}
+    map_id = navigation_map_id()
     with NAVIGATION_LIBRARY_LOCK:
         try:
             payload = json.loads(NAVIGATION_LIBRARY.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            return empty
+            return {"version": 1, "map_id": map_id, "items": []}
     items = payload.get("items", []) if isinstance(payload, dict) else []
-    return {"version": 1, "map_id": navigation_map_id(), "items": items if isinstance(items, list) else []}
+    if not isinstance(items, list):
+        items = []
+    for item in items:
+        # Markers predating docking are ordinary places.
+        if isinstance(item, dict):
+            item.setdefault("role", "place")
+    return {"version": 1, "map_id": map_id, "items": items}
 
 
 def navigation_map_id() -> str:
+    """Identity every saved marker is bound to.
+
+    A named profile owns the live map whenever one is active, so refining or
+    re-saving the house keeps every marker attached. Only an unmanaged live
+    map falls back to hashing the raster, which changes on every save.
+    """
+    return active_map_profile_id() or live_map_digest()
+
+
+def live_map_digest() -> str:
     digest = hashlib.sha256()
     try:
-        digest.update(MAP_OUTPUT.with_suffix(".yaml").read_bytes())
-        digest.update(MAP_OUTPUT.with_suffix(".pgm").read_bytes())
+        digest.update(live_map_path(".yaml").read_bytes())
+        digest.update(live_map_path(".pgm").read_bytes())
     except OSError:
         return ""
     return digest.hexdigest()[:16]
 
 
-def save_navigation_item(name: str, kind: str, pose: object = None, waypoints: object = None) -> dict[str, object]:
+def adopt_unbound_navigation_items(profile_id: str) -> int:
+    """Attach markers saved before this map became a profile.
+
+    Their coordinates were recorded against the raster that has just been
+    captured, so the first capture is exactly the moment they stop being
+    orphaned by the next map save. The original hash is kept for reference.
+    """
+    with NAVIGATION_LIBRARY_LOCK:
+        try:
+            payload = json.loads(NAVIGATION_LIBRARY.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return 0
+        items = payload.get("items", []) if isinstance(payload, dict) else []
+        if not isinstance(items, list):
+            return 0
+        known = {str(profile.get("id")) for profile in read_map_profile_index()["profiles"]}
+        adopted = 0
+        for item in items:
+            if not isinstance(item, dict) or item.get("map_id") in known:
+                continue
+            if item.get("map_id"):
+                item.setdefault("source_map_id", item["map_id"])
+            item["map_id"] = profile_id
+            adopted += 1
+        if adopted:
+            write_navigation_items(items)
+        return adopted
+
+
+def delete_navigation_items_for_profile(profile_id: str) -> int:
+    with NAVIGATION_LIBRARY_LOCK:
+        items = navigation_library()["items"]
+        keep = [item for item in items if item.get("map_id") != profile_id]
+        removed = len(items) - len(keep)
+        if removed:
+            write_navigation_items(keep)
+        return removed
+
+
+def write_navigation_items(items: list[object]) -> None:
+    with NAVIGATION_LIBRARY_LOCK:
+        NAVIGATION_LIBRARY.parent.mkdir(parents=True, exist_ok=True)
+        temporary = NAVIGATION_LIBRARY.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"version": 1, "items": items}, indent=2) + "\n", encoding="utf-8")
+        os.replace(temporary, NAVIGATION_LIBRARY)
+
+
+def save_navigation_item(name: str, kind: str, pose: object = None, waypoints: object = None, role: str = "place") -> dict[str, object]:
     name = " ".join(str(name).split())[:48]
     if not name:
         raise ValueError("Enter a name before saving")
     if kind not in ("target", "route"):
         raise ValueError("Navigation item must be a target or route")
+    if role not in ("place", "dock"):
+        raise ValueError("Navigation item must be a place or the dock")
+    if role == "dock" and kind != "target":
+        raise ValueError("The dock must be a single target, not a route")
     raw_points = [pose] if kind == "target" else waypoints
     if not isinstance(raw_points, list) or not raw_points or len(raw_points) > 100:
         raise ValueError("Select a target or add route waypoints before saving")
@@ -906,6 +1242,7 @@ def save_navigation_item(name: str, kind: str, pose: object = None, waypoints: o
         if not all(math.isfinite(value) for value in values.values()):
             raise ValueError(f"Point {index + 1} coordinates must be finite")
         points.append({key: round(value, 5) for key, value in values.items()})
+    map_id = navigation_map_id()
     with NAVIGATION_LIBRARY_LOCK:
         try:
             payload = json.loads(NAVIGATION_LIBRARY.read_text(encoding="utf-8"))
@@ -914,16 +1251,30 @@ def save_navigation_item(name: str, kind: str, pose: object = None, waypoints: o
         items = payload.get("items", []) if isinstance(payload, dict) else []
         if not isinstance(items, list):
             items = []
-        item = {"name": name, "kind": kind, "points": points, "map_id": navigation_map_id(), "updated": int(time.time())}
+        item = {
+            "name": name, "kind": kind, "role": role, "points": points,
+            "map_id": map_id, "updated": int(time.time()),
+        }
         items = [existing for existing in items if not (
             isinstance(existing, dict) and existing.get("name") == name and existing.get("kind") == kind
         )]
+        if role == "dock":
+            # One dock per map: promoting a new one demotes the old.
+            for existing in items:
+                if isinstance(existing, dict) and existing.get("role") == "dock" and existing.get("map_id") == map_id:
+                    existing["role"] = "place"
         items.append(item)
-        NAVIGATION_LIBRARY.parent.mkdir(parents=True, exist_ok=True)
-        temporary = NAVIGATION_LIBRARY.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"version": 1, "items": items}, indent=2) + "\n", encoding="utf-8")
-        os.replace(temporary, NAVIGATION_LIBRARY)
+        write_navigation_items(items)
     return {"ok": True, "item": item, "items": items}
+
+
+def dock_navigation_item(map_id: str = "") -> dict[str, object] | None:
+    """The marker the robot returns to, for the map it was recorded on."""
+    map_id = map_id or navigation_map_id()
+    return next((
+        item for item in navigation_library()["items"]
+        if isinstance(item, dict) and item.get("role") == "dock" and item.get("map_id") == map_id
+    ), None)
 
 
 def delete_navigation_item(name: str, kind: str) -> dict[str, object]:
@@ -932,10 +1283,7 @@ def delete_navigation_item(name: str, kind: str) -> dict[str, object]:
         items = [item for item in library["items"] if not (
             isinstance(item, dict) and item.get("name") == name and item.get("kind") == kind
         )]
-        NAVIGATION_LIBRARY.parent.mkdir(parents=True, exist_ok=True)
-        temporary = NAVIGATION_LIBRARY.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"version": 1, "items": items}, indent=2) + "\n", encoding="utf-8")
-        os.replace(temporary, NAVIGATION_LIBRARY)
+        write_navigation_items(items)
     return {"ok": True, "items": items}
 
 
@@ -1920,6 +2268,15 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        if route == "/api/map/profiles":
+            payload = json.dumps(map_profiles()).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if route == "/api/status":
             payload = json.dumps(status()).encode("utf-8")
             self.send_response(200)
@@ -2088,6 +2445,38 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        if route.startswith("/api/map/profiles/"):
+            if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
+                self.send_error(415, "Map profile control requires application/json")
+                return
+            command = route.rsplit("/", 1)[-1]
+            try:
+                length = min(int(self.headers.get("Content-Length", "0")), 4096)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                profile_id = str(body.get("id", ""))
+                if command == "capture":
+                    result = capture_map_profile(str(body.get("name", "")), profile_id)
+                elif command == "activate":
+                    result = activate_map_profile(profile_id)
+                elif command == "default":
+                    result = set_default_map_profile(profile_id)
+                elif command == "delete":
+                    result = delete_map_profile(profile_id)
+                else:
+                    self.send_error(404)
+                    return
+                payload = json.dumps(result).encode("utf-8")
+                status_code = 200
+            except (OSError, RuntimeError, ValueError, TypeError, json.JSONDecodeError) as error:
+                payload = json.dumps({"error": str(error)}).encode("utf-8")
+                status_code = 409
+            self.send_response(status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if route in ("/api/navigation/initial-pose", "/api/navigation/goal", "/api/navigation/waypoints", "/api/navigation/cancel"):
             if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
                 self.send_error(415, "Navigation control requires application/json")
@@ -2121,7 +2510,8 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(length) or b"{}")
                 if route.endswith("/save"):
                     result = save_navigation_item(
-                        body.get("name", ""), body.get("kind", ""), body.get("pose"), body.get("waypoints"),
+                        body.get("name", ""), body.get("kind", ""), body.get("pose"),
+                        body.get("waypoints"), str(body.get("role", "place")),
                     )
                 else:
                     result = delete_navigation_item(str(body.get("name", "")), str(body.get("kind", "")))
@@ -2328,6 +2718,7 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     port = int(os.environ.get("M3_DASHBOARD_PORT", "8765"))
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    print(f"Default map: {ensure_default_map_profile_loaded()}", flush=True)
     TEGRASTATS.start()
     SAMPLER.start()
     STANDBY_IDLE_MONITOR.start()

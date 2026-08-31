@@ -1,4 +1,5 @@
 import json
+import contextlib
 import math
 import sqlite3
 import struct
@@ -12,6 +13,25 @@ from unittest import mock
 import server
 import telemetry
 from geometry_msgs.msg import PoseStamped
+
+
+@contextlib.contextmanager
+def map_workspace():
+    """Isolated live map, profile store and marker library.
+
+    Yields the map directory with a saved raster already in place, so tests
+    start from the state the robot is in right after a map save.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "latest.yaml").write_text("image: latest.pgm\nresolution: 0.05\n", encoding="utf-8")
+        (root / "latest.pgm").write_bytes(b"P5\n# original\n")
+        with mock.patch.object(server, "MAP_OUTPUT", root / "latest"), \
+             mock.patch.object(server, "MAP_PROFILES_DIR", root / "profiles"), \
+             mock.patch.object(server, "MAP_PROFILE_INDEX", root / "map-profiles.json"), \
+             mock.patch.object(server, "NAVIGATION_LIBRARY", root / "library.json"), \
+             mock.patch.object(server, "robot_telemetry", return_value={"ros_graph": {"names": []}}):
+            yield root
 
 
 class TelemetryMathTests(unittest.TestCase):
@@ -431,6 +451,102 @@ class TelemetryMathTests(unittest.TestCase):
             self.assertEqual(2, len(restarted["items"]))
             deleted = server.delete_navigation_item("Kitchen", "target")
             self.assertEqual(["Patrol"], [item["name"] for item in deleted["items"]])
+
+    def test_map_profile_keeps_marker_identity_when_the_map_is_refined(self):
+        with map_workspace() as workspace:
+            server.capture_map_profile("Home")
+            server.save_navigation_item("Kitchen", "target", {"x": 1, "y": 2, "yaw": 0.5})
+            bound = server.navigation_library()["items"][0]["map_id"]
+
+            # Refining the house rewrites the raster; the profile absorbs it.
+            (workspace / "latest.pgm").write_bytes(b"P5\n# refined\n")
+            server.capture_map_profile("Home", bound)
+
+            self.assertEqual("home", bound)
+            self.assertEqual(bound, server.navigation_map_id())
+            self.assertEqual([bound], [item["map_id"] for item in server.navigation_library()["items"]])
+            self.assertEqual(b"P5\n# refined\n", (workspace / "profiles/home/latest.pgm").read_bytes())
+
+    def test_first_capture_adopts_markers_orphaned_by_the_raster_hash(self):
+        with map_workspace():
+            server.save_navigation_item("Desk", "target", {"x": 0, "y": 0, "yaw": 0})
+            stale = server.navigation_library()["items"][0]["map_id"]
+
+            captured = server.capture_map_profile("Home")
+
+            adopted = server.navigation_library()["items"][0]
+            self.assertEqual(1, captured["adopted_markers"])
+            self.assertEqual("home", adopted["map_id"])
+            self.assertEqual(stale, adopted["source_map_id"])
+
+    def test_activating_a_profile_restores_its_raster_and_pose_graph(self):
+        with map_workspace() as workspace:
+            (workspace / "latest.posegraph").write_bytes(b"graph-home")
+            server.capture_map_profile("Home")
+            (workspace / "latest.pgm").write_bytes(b"P5\n# garage\n")
+            (workspace / "latest.posegraph").write_bytes(b"graph-garage")
+            server.capture_map_profile("Garage")
+
+            result = server.activate_map_profile("home")
+
+            self.assertEqual(b"graph-home", (workspace / "latest.posegraph").read_bytes())
+            self.assertEqual("home", server.active_map_profile_id())
+            self.assertTrue(result["profiles"]["profiles"][1]["active"])
+
+    def test_map_profiles_are_not_swapped_under_a_running_mapper(self):
+        with map_workspace():
+            server.capture_map_profile("Home")
+            server.capture_map_profile("Garage")
+            with mock.patch.object(server, "robot_telemetry", return_value={
+                "ros_graph": {"names": ["/slam_toolbox", "/odom"]},
+            }):
+                with self.assertRaises(RuntimeError) as raised:
+                    server.activate_map_profile("home")
+        self.assertIn("/slam_toolbox", str(raised.exception))
+
+    def test_deleting_a_profile_forgets_only_its_own_markers(self):
+        with map_workspace():
+            server.capture_map_profile("Home")
+            server.save_navigation_item("Kitchen", "target", {"x": 1, "y": 1, "yaw": 0})
+            server.capture_map_profile("Garage")
+            server.save_navigation_item("Workbench", "target", {"x": 2, "y": 2, "yaw": 0})
+
+            result = server.delete_map_profile("garage")
+
+            self.assertEqual(1, result["removed_markers"])
+            self.assertEqual(["Kitchen"], [item["name"] for item in server.navigation_library()["items"]])
+            self.assertEqual("home", server.read_map_profile_index()["default"])
+
+    def test_each_map_keeps_exactly_one_dock_marker(self):
+        with map_workspace():
+            server.capture_map_profile("Home")
+            server.save_navigation_item("Old dock", "target", {"x": 1, "y": 1, "yaw": 0}, role="dock")
+            server.save_navigation_item("Hall dock", "target", {"x": 2, "y": 2, "yaw": 3}, role="dock")
+
+            dock = server.dock_navigation_item()
+
+            self.assertEqual("Hall dock", dock["name"])
+            self.assertEqual(["place", "dock"], [item["role"] for item in server.navigation_library()["items"]])
+            with self.assertRaises(ValueError):
+                server.save_navigation_item("Route dock", "route", waypoints=[{"x": 0, "y": 0, "yaw": 0}], role="dock")
+
+    def test_boot_loads_the_default_map_without_destroying_new_work(self):
+        with map_workspace() as workspace:
+            server.capture_map_profile("Home")
+            server.capture_map_profile("Garage")
+            server.set_default_map_profile("home")
+
+            # A live map that belongs to Garage is safe to replace.
+            self.assertEqual({"loaded": True, "profile": "home"}, server.ensure_default_map_profile_loaded())
+            self.assertEqual("home", server.active_map_profile_id())
+
+            # An unsaved live map is the only copy and must survive.
+            server.write_map_profile_index({**server.read_map_profile_index(), "active": ""})
+            (workspace / "latest.pgm").write_bytes(b"P5\n# unsaved survey\n")
+            result = server.ensure_default_map_profile_loaded()
+
+            self.assertFalse(result["loaded"])
+            self.assertEqual(b"P5\n# unsaved survey\n", (workspace / "latest.pgm").read_bytes())
 
     def test_navigation_path_and_feedback_are_cached(self):
         class Collector:

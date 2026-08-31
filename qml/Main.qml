@@ -58,6 +58,10 @@ ApplicationWindow {
     property var navigationGoalMarker: ({})
     property var navigationLibrary: []
     property string navigationMapId: ""
+    property var mapProfiles: ({})
+    property bool mapProfileBusy: false
+    property string mapProfileMessage: ""
+    property string mapProfileConfirmId: ""
     property double lastHistoryRequest: 0
     property string notice: "Connecting to robot telemetry…"
     property color cyan: "#24b8ff"
@@ -450,12 +454,23 @@ ApplicationWindow {
             }
         })
     }
-    function saveNavigationItem(kind, name) {
-        var body = {kind:kind, name:name}
-        if (kind === "target") body.pose = navigationGoalMarker
-        else body.waypoints = navigationWaypoints
+    function saveNavigationItem(kind, name, role, atRobot) {
+        var body = {kind:kind, name:name, role:role || "place"}
+        if (kind !== "target") body.waypoints = navigationWaypoints
+        else if (atRobot) {
+            // The dock pose is most accurate when read off the robot while it
+            // is physically sitting in the dock.
+            var pose = value("telemetry.map_pose", ({}))
+            if (!pose.available) {
+                navigationMessage = "Robot position unknown · localize before capturing the dock"
+                return
+            }
+            body.pose = {x:pose.x, y:pose.y, yaw:pose.yaw}
+        } else body.pose = navigationGoalMarker
         request("/api/navigation/library/save", "POST", body, function(data, error) {
-            navigationMessage = error ? ("Save failed · " + error) : ("Saved " + kind + " · " + name)
+            navigationMessage = error
+                ? ("Save failed · " + error)
+                : ((body.role === "dock" ? "Dock set · " : "Saved " + kind + " · ") + name)
             if (!error) navigationLibrary = (data || {}).items || []
         })
     }
@@ -510,7 +525,42 @@ ApplicationWindow {
         selectedModeTitle = title
         selectedModeIds = ids
         if (title === "NAVIGATION") refreshNavigationLibrary()
+        if (title === "NAVIGATION" || title === "MAPPING" || title === "EXPLORE") refreshMapProfiles()
         modeDetail.open()
+    }
+    function refreshMapProfiles() {
+        request("/api/map/profiles", "GET", undefined, function(data, error) {
+            if (!error) mapProfiles = data || ({})
+        })
+    }
+    function mapProfileAction(command, body, describe) {
+        mapProfileBusy = true
+        request("/api/map/profiles/" + command, "POST", body, function(data, error) {
+            mapProfileBusy = false
+            mapProfileMessage = error ? (describe + " failed · " + error) : (describe + " · done")
+            if (error) { refreshMapProfiles(); return }
+            mapProfiles = (data || {}).profiles || ({})
+            // Markers are keyed by map, so the library follows the live map.
+            refreshNavigationLibrary()
+        })
+    }
+    function captureMapProfile(name, id) {
+        mapProfileAction("capture", {name: name, id: id}, id ? "Update map" : "Save map")
+    }
+    function activateMapProfile(id) {
+        mapProfileAction("activate", {id: id}, "Load map")
+    }
+    function setDefaultMapProfile(id) {
+        mapProfileAction("default", {id: id}, "Set default map")
+    }
+    function deleteMapProfile(id) {
+        if (mapProfileConfirmId !== id) {
+            mapProfileConfirmId = id
+            mapProfileMessage = "Press DELETE again to forget this map and its markers"
+            return
+        }
+        mapProfileConfirmId = ""
+        mapProfileAction("delete", {id: id}, "Delete map")
     }
     function refreshSelectedLog() {
         if (!serviceDetail.visible || !selectedService.id) return
@@ -771,11 +821,21 @@ ApplicationWindow {
                 onRunWaypointsRequested: app.runWaypoints()
                 onRunTargetRequested: app.runSelectedTarget()
                 onCancelRequested: app.cancelNavigation()
-                onSaveRequested: app.saveNavigationItem(kind, name)
+                onSaveRequested: app.saveNavigationItem(kind, name, role, atRobot)
                 onLoadRequested: app.loadNavigationItem(index)
                 onDeleteRequested: app.deleteNavigationItem(index)
             }
             ColumnLayout { Layout.fillWidth: true; Layout.fillHeight: true; spacing: 12
+                MapProfilePanel {
+                    visible: app.selectedModeTitle === "MAPPING" || app.selectedModeTitle === "NAVIGATION" || app.selectedModeTitle === "EXPLORE"
+                    Layout.fillWidth: true; Layout.preferredHeight: visible ? 210 : 0
+                    profiles: app.mapProfiles; accent: app.mint
+                    busy: app.mapProfileBusy; message: app.mapProfileMessage
+                    onCaptureRequested: app.captureMapProfile(name, id)
+                    onActivateRequested: app.activateMapProfile(id)
+                    onDefaultRequested: app.setDefaultMapProfile(id)
+                    onDeleteRequested: app.deleteMapProfile(id)
+                }
                 Rectangle {
                     id: exploreCamera
                     visible: app.selectedModeTitle === "EXPLORE"

@@ -113,6 +113,36 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn("LOCALIZED", map_view)
         self.assertIn("onReleased", map_view)
 
+    def test_house_maps_are_managed_from_the_map_popups(self):
+        main = self.source("Main.qml")
+        panel = self.source("MapProfilePanel.qml")
+        qmldir = self.source("qmldir")
+        self.assertIn("MapProfilePanel 1.0 MapProfilePanel.qml", qmldir)
+        self.assertIn("MapProfilePanel {", main)
+        self.assertIn('request("/api/map/profiles"', main)
+        self.assertIn('request("/api/map/profiles/" + command', main)
+        for command in ("capture", "activate", "default", "delete"):
+            self.assertIn(f'mapProfileAction("{command}"', main)
+        # Deleting a map also forgets its markers, so it takes two presses.
+        self.assertIn("mapProfileConfirmId !== id", main)
+        # Re-capturing keeps the profile ID, which is what keeps markers bound.
+        self.assertIn("+ SAVE AS NEW", panel)
+        self.assertIn("↻ UPDATE MAP", panel)
+        self.assertIn("★ SET DEFAULT", panel)
+        self.assertIn("held_by", panel)
+        self.assertIn("The live map belongs to no profile yet", panel)
+
+    def test_dock_marker_is_captured_from_the_robot_pose(self):
+        main = self.source("Main.qml")
+        map_view = self.source("MapView.qml")
+        self.assertIn("⌁ DOCK IS HERE", map_view)
+        self.assertIn("signal saveRequested(string kind, string name, string role, bool atRobot)", map_view)
+        self.assertIn('root.saveRequested("target", itemName.text || "Dock", "dock", true)', map_view)
+        self.assertIn('"DOCK · "', map_view)
+        self.assertIn("function saveNavigationItem(kind, name, role, atRobot)", main)
+        self.assertIn('value("telemetry.map_pose", ({}))', main)
+        self.assertIn("Robot position unknown · localize before capturing the dock", main)
+
     def test_navigation_popup_separates_targets_from_waypoint_routes(self):
         main = self.source("Main.qml")
         map_view = self.source("MapView.qml")
@@ -226,7 +256,7 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn("MapView 1.0 MapView.qml", qmldir)
         for component in (
             "ConsolePanel", "DigitalTwin", "EyesFace", "HistoryChart",
-            "LightDialog", "M3ArmLink", "M3ProfileLayer", "M3ProfileTwin", "MapView", "Metric", "ServiceRow", "ServicesView", "StatusView", "TrackingView",
+            "LightDialog", "M3ArmLink", "M3ProfileLayer", "M3ProfileTwin", "MapProfilePanel", "MapView", "Metric", "ServiceRow", "ServicesView", "StatusView", "TrackingView",
         ):
             self.assertTrue((QML / f"{component}.qml").is_file(), component)
         for asset in (

@@ -30,7 +30,7 @@ Rectangle {
     signal runWaypointsRequested()
     signal runTargetRequested()
     signal cancelRequested()
-    signal saveRequested(string kind, string name)
+    signal saveRequested(string kind, string name, string role, bool atRobot)
     signal loadRequested(int index)
     signal deleteRequested(int index)
 
@@ -301,7 +301,18 @@ Rectangle {
         Repeater { model: [["target", "SAVE PLACE"], ["route", "SAVE ROUTE"]]
             delegate: Rectangle { width: 115; height: 34; radius: 6; color: "#0a2536"; border.color: "#28617e"
                 Text { anchors.centerIn: parent; text: modelData[1]; color: "#a7c7d8"; font.pixelSize: 9; font.bold: true }
-                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.saveRequested(modelData[0], itemName.text) }
+                MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.saveRequested(modelData[0], itemName.text, "place", false) }
+            }
+        }
+        // Captured from the robot's own pose: park it in the dock, then press.
+        Rectangle {
+            width: 128; height: 34; radius: 6; color: "#10402f"
+            border.color: root.robotPose.available ? root.accent : "#405464"
+            opacity: root.robotPose.available ? 1 : .45
+            Text { anchors.centerIn: parent; text: "⌁ DOCK IS HERE"; color: root.robotPose.available ? "#d8f4e6" : "#607786"; font.pixelSize: 9; font.bold: true }
+            MouseArea {
+                anchors.fill: parent; enabled: root.robotPose.available; cursorShape: Qt.PointingHandCursor
+                onClicked: root.saveRequested("target", itemName.text || "Dock", "dock", true)
             }
         }
     }
@@ -311,7 +322,9 @@ Rectangle {
         x: 14; anchors.bottom: navigationStatus.top; anchors.bottomMargin: 7; spacing: 6
         ComboBox {
             id: savedCombo; width: 280; height: 34
-            model: root.savedItems.map(function(item) { return (item.kind === "route" ? "ROUTE · " : "TARGET · ") + item.name })
+            model: root.savedItems.map(function(item) {
+                return (item.role === "dock" ? "DOCK · " : item.kind === "route" ? "ROUTE · " : "TARGET · ") + item.name
+            })
             displayText: count ? currentText : "No saved targets or routes"
             contentItem: Text { leftPadding: 10; text: savedCombo.displayText; color: "#a7c7d8"; font.pixelSize: 10; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
             background: Rectangle { radius: 6; color: "#061a28"; border.color: "#28617e" }
