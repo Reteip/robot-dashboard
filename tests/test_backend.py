@@ -548,6 +548,51 @@ class TelemetryMathTests(unittest.TestCase):
             self.assertFalse(result["loaded"])
             self.assertEqual(b"P5\n# unsaved survey\n", (workspace / "latest.pgm").read_bytes())
 
+    def test_amcl_confidence_is_reported_with_the_same_limits_as_the_gate(self):
+        class Collector:
+            data = {"localization": {}}
+            def touch(self): self.touched = True
+
+        def report(x_var, y_var, yaw_var):
+            collector = Collector()
+            message = telemetry.PoseWithCovarianceStamped()
+            covariance = list(message.pose.covariance)
+            covariance[0], covariance[7], covariance[35] = x_var, y_var, yaw_var
+            message.pose.covariance = covariance
+            telemetry.TelemetryNode.on_amcl_pose(collector, message)
+            return collector.data["localization"]
+
+        confident = report(0.0025, 0.0025, 0.0025)
+        self.assertEqual(("good", True), (confident["quality"], confident["trusted"]))
+        self.assertEqual(0.05, confident["x_std"])
+
+        drifting = report(0.09, 0.09, 0.0025)
+        self.assertEqual(("weak", True), (drifting["quality"], drifting["trusted"]))
+
+        # Past the limit the dashboard refuses before Nav2 is even asked.
+        lost = report(0.25, 0.25, 0.0025)
+        self.assertEqual(("lost", False), (lost["quality"], lost["trusted"]))
+        self.assertGreater(lost["x_std"], telemetry.LOCALIZATION_POSITION_STD_LIMIT)
+
+        unusable = report(-1.0, 0.0025, 0.0025)
+        self.assertEqual("lost", unusable["quality"])
+        self.assertIsNone(unusable["x_std"])
+
+    def test_navigation_refuses_goals_while_localization_is_untrusted(self):
+        telemetry_payload = {
+            "available": True,
+            "map": {"available": True},
+            "ros_graph": {"names": ["/amcl"]},
+            "map_pose": {"available": True, "updated": time.time()},
+            "localization": {"available": True, "trusted": False, "quality": "lost", "reason": "Pose spread is too wide to drive on"},
+        }
+        with mock.patch.object(server, "robot_telemetry", return_value=telemetry_payload):
+            with self.assertRaises(RuntimeError) as raised:
+                server.navigation_preflight(True)
+            telemetry_payload["localization"] = {"available": True, "trusted": True, "quality": "weak"}
+            server.navigation_preflight(True)
+        self.assertIn("Pose spread is too wide to drive on", str(raised.exception))
+
     def test_navigation_path_and_feedback_are_cached(self):
         class Collector:
             data = {"navigation_path": {"sequence": 2}, "navigation": {}}

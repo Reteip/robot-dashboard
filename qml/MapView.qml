@@ -18,6 +18,7 @@ Rectangle {
     property var startMarker: ({})
     property var goalMarker: ({})
     property var robotPose: ({})
+    property var localization: ({})
     property var frontiers: []
     property var navigationPath: ({})
     property var navigationLocalPath: ({})
@@ -67,8 +68,21 @@ Rectangle {
     }
     Text {
         anchors.right: parent.right; anchors.rightMargin: 14; y: 13
-        text: !map.available ? "○ WAITING FOR /map" : (root.navigationMode ? (root.robotPose.available ? "● LOCALIZED" : "○ SET START") : root.showRobotPose ? (root.robotPose.available ? "● ROBOT TRACKED" : "○ WAITING FOR POSE") : "● RECORDING")
-        color: map.available && (!root.showRobotPose || root.robotPose.available) ? root.accent : "#f0ae36"
+        // In navigation the badge reports AMCL's own confidence, because that
+        // is what decides whether the robot is allowed to drive at all.
+        text: !map.available
+            ? "○ WAITING FOR /map"
+            : root.navigationMode
+                ? (!root.robotPose.available ? "○ SET START"
+                    : root.localization.quality === "lost" ? "▲ LOCALIZATION LOST"
+                    : root.localization.quality === "weak" ? "◐ LOCALIZATION WEAK"
+                    : "● LOCALIZED")
+                : root.showRobotPose ? (root.robotPose.available ? "● ROBOT TRACKED" : "○ WAITING FOR POSE") : "● RECORDING"
+        color: !map.available || (root.showRobotPose && !root.robotPose.available)
+            ? "#f0ae36"
+            : root.navigationMode && root.localization.quality === "lost" ? "#ff6978"
+            : root.navigationMode && root.localization.quality === "weak" ? "#f0ae36"
+            : root.accent
         font.pixelSize: 10; font.bold: true
     }
     Rectangle {

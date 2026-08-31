@@ -62,6 +62,9 @@ class ServiceCatalogTests(unittest.TestCase):
         self.assertIn(f"map:={service_manager.MAP_PREFIX}.yaml", service_manager.CATALOG["nav2"].command)
         self.assertIn("use_composition:=False", service_manager.CATALOG["nav2"].command)
         self.assertIn("model_tf", service_manager.CATALOG["nav2"].dependencies)
+        # Everyday driving runs the gated house stack, not the vendor launch.
+        self.assertIn("house_navigation.launch.py", service_manager.CATALOG["nav2"].command)
+        self.assertIn("/localization_gate", service_manager.CATALOG["nav2"].nodes)
         self.assertIn("/explore/status", service_manager.HEALTH_TOPICS["explore"])
         self.assertIn("/explore/depth_obstacles", service_manager.HEALTH_TOPICS["explore"])
         self.assertIn("/collision_monitor", service_manager.CATALOG["explore"].nodes)

@@ -813,6 +813,7 @@ ApplicationWindow {
                 frontiers: app.value("telemetry.map.frontiers", [])
                 waypoints: app.navigationWaypoints; startMarker: app.navigationStartMarker; goalMarker: app.navigationGoalMarker
                 robotPose: app.value("telemetry.map_pose", ({})); navigationPath: app.value("telemetry.navigation_path", ({})); navigationLocalPath: app.value("telemetry.navigation_local_path", ({})); navigationState: app.value("telemetry.navigation", ({}))
+                localization: app.value("telemetry.localization", ({}))
                 savedItems: app.navigationLibrary
                 onPlacementModeRequested: app.navigationPlacement = mode
                 onMapPoseSelected: app.sendNavigationPoint(normalizedX, normalizedY, headingX, headingY)

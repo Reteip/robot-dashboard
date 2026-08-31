@@ -18,7 +18,7 @@ from pathlib import Path
 
 import rclpy
 from action_msgs.msg import GoalStatus, GoalStatusArray
-from geometry_msgs.msg import TransformStamped, Twist
+from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped, Twist
 from nav2_msgs.action import FollowWaypoints, NavigateToPose
 from nav_msgs.msg import OccupancyGrid, Odometry, Path as NavigationPath
 from rclpy.duration import Duration
@@ -220,6 +220,12 @@ def quaternion_to_euler(x: float, y: float, z: float, w: float) -> list[float]:
     cosy_cosp = 1 - 2 * (y * y + z * z)
     yaw = math.atan2(siny_cosp, cosy_cosp)
     return [round(math.degrees(value), 1) for value in (roll, pitch, yaw)]
+
+
+# Kept in step with the M3Pro_navigation localization gate defaults, so what
+# the dashboard calls "lost" is exactly what refuses to drive.
+LOCALIZATION_POSITION_STD_LIMIT = 0.35
+LOCALIZATION_YAW_STD_LIMIT = 0.35
 
 
 BATTERY_CURVE_3S_M3PRO = (
@@ -469,6 +475,11 @@ class TelemetryNode(Node):
                 "brightness": 100, "manual": False, "standby": False,
             },
             "map_pose": {"available": False},
+            "localization": {
+                "available": False, "quality": "unknown", "trusted": False,
+                "x_std": None, "y_std": None, "yaw_std": None, "updated": 0,
+                "reason": "AMCL is not running",
+            },
             "navigation": {
                 "available": False, "state": "idle", "label": "IDLE",
                 "action": "", "current_waypoint": 0, "distance_remaining_m": None,
@@ -522,6 +533,7 @@ class TelemetryNode(Node):
         self.create_subscription(NavigateToPose.Impl.FeedbackMessage, "/navigate_to_pose/_action/feedback", self.on_goal_feedback, 10)
         self.create_subscription(FollowWaypoints.Impl.FeedbackMessage, "/follow_waypoints/_action/feedback", self.on_waypoint_feedback, 10)
         self.create_subscription(Twist, "/cmd_vel", self.on_command, 10)
+        self.create_subscription(PoseWithCovarianceStamped, "/amcl_pose", self.on_amcl_pose, 10)
         self.create_subscription(Float32, "/battery", self.on_battery, 10)
         self.create_subscription(Float32, "/host_battery", self.on_host_battery, 10)
         self.create_subscription(String, "/tts", self.on_speech, 10)
@@ -1187,6 +1199,45 @@ class TelemetryNode(Node):
             "name": name,
             "sequence": sequence,
             "received": time.time(),
+        }
+        self.touch()
+
+    def on_amcl_pose(self, message: PoseWithCovarianceStamped) -> None:
+        """Record how sure AMCL is, not just where it thinks the robot is.
+
+        The same limits the navigation localization gate enforces are
+        reported here, so the dashboard shows exactly the condition that
+        will refuse to drive.
+        """
+        covariance = list(message.pose.covariance)
+        deviations = []
+        for index in (0, 7, 35):
+            value = covariance[index] if index < len(covariance) else float("nan")
+            deviations.append(
+                math.sqrt(value) if isinstance(value, (int, float))
+                and math.isfinite(value) and value >= 0.0 else None
+            )
+        x_std, y_std, yaw_std = deviations
+        if None in deviations:
+            quality, reason = "lost", "AMCL reported an unusable covariance"
+        else:
+            position = max(x_std, y_std)
+            if position > LOCALIZATION_POSITION_STD_LIMIT or yaw_std > LOCALIZATION_YAW_STD_LIMIT:
+                quality, reason = "lost", "Pose spread is too wide to drive on"
+            elif (position > LOCALIZATION_POSITION_STD_LIMIT * 0.6
+                    or yaw_std > LOCALIZATION_YAW_STD_LIMIT * 0.6):
+                quality, reason = "weak", "Pose is drifting; drive with care"
+            else:
+                quality, reason = "good", "Localized"
+        self.data["localization"] = {
+            "available": True,
+            "quality": quality,
+            "trusted": quality in ("good", "weak"),
+            "x_std": round(x_std, 4) if x_std is not None else None,
+            "y_std": round(y_std, 4) if y_std is not None else None,
+            "yaw_std": round(yaw_std, 4) if yaw_std is not None else None,
+            "updated": round(time.time(), 3),
+            "reason": reason,
         }
         self.touch()
 

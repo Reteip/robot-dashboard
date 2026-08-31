@@ -1314,6 +1314,14 @@ def navigation_preflight(require_localization: bool, require_amcl: bool = False)
         pose_fresh = isinstance(pose, dict) and pose.get("available") and time.time() - float(pose.get("updated", 0)) < 3
         if not pose_fresh:
             raise RuntimeError("Set the robot start pose and wait for LOCALIZED before navigating")
+        # AMCL's own confidence decides, matching the gate that would stop
+        # the robot moments after it started driving anyway.
+        localization = telemetry.get("localization", {})
+        if isinstance(localization, dict) and localization.get("available") and not localization.get("trusted"):
+            raise RuntimeError(
+                f"Localization is not trustworthy ({localization.get('reason', 'pose spread too wide')}); "
+                "reset the start pose before navigating"
+            )
 
 
 def cancel_navigation_actions(publish_zero: bool) -> list[str]:

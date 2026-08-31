@@ -143,6 +143,14 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn('value("telemetry.map_pose", ({}))', main)
         self.assertIn("Robot position unknown · localize before capturing the dock", main)
 
+    def test_navigation_badge_reports_amcl_confidence(self):
+        main = self.source("Main.qml")
+        map_view = self.source("MapView.qml")
+        self.assertIn('localization: app.value("telemetry.localization", ({}))', main)
+        self.assertIn("property var localization: ({})", map_view)
+        self.assertIn("▲ LOCALIZATION LOST", map_view)
+        self.assertIn("◐ LOCALIZATION WEAK", map_view)
+
     def test_navigation_popup_separates_targets_from_waypoint_routes(self):
         main = self.source("Main.qml")
         map_view = self.source("MapView.qml")
