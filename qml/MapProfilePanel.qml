@@ -1,6 +1,5 @@
-import QtQuick
-import QtQuick.Controls
-import QtQuick.Layouts
+import QtQuick 2.15
+import QtQuick.Controls 2.15
 
 // Named house maps. Capturing the live map into a profile is what gives
 // markers a stable home: the profile ID never changes when the map is
@@ -81,17 +80,18 @@ Rectangle {
                     ["delete", "DELETE", "#a34553", "#321921"]
                 ]
                 delegate: Rectangle {
+                    id: profileAction
                     width: modelData[0] === "default" ? (parent.width - 12) * 0.4 : (parent.width - 12) * 0.3
                     height: 34; radius: 6; color: modelData[3]
                     property bool ready: root.items.length > 0 && !root.busy
                         && (modelData[0] === "default" || !root.locked)
                         && !(modelData[0] === "load" && (root.selected.active || !root.selected.navigable))
                         && !(modelData[0] === "default" && root.selected.default)
-                    border.color: ready ? modelData[2] : "#405464"
-                    opacity: ready ? 1 : .45
-                    Text { anchors.centerIn: parent; text: modelData[1]; color: ready ? modelData[2] : "#607786"; font.pixelSize: 9; font.bold: true }
+                    border.color: profileAction.ready ? modelData[2] : "#405464"
+                    opacity: profileAction.ready ? 1 : .45
+                    Text { anchors.centerIn: parent; text: modelData[1]; color: profileAction.ready ? modelData[2] : "#607786"; font.pixelSize: 9; font.bold: true }
                     MouseArea {
-                        anchors.fill: parent; enabled: parent.ready; cursorShape: Qt.PointingHandCursor
+                        anchors.fill: parent; enabled: profileAction.ready; cursorShape: Qt.PointingHandCursor
                         onClicked: {
                             var id = String(root.selected.id || "")
                             if (modelData[0] === "load") root.activateRequested(id)
@@ -112,13 +112,14 @@ Rectangle {
                 background: Rectangle { radius: 6; color: "#061a28"; border.color: "#28617e" }
             }
             Rectangle {
+                id: saveAsNew
                 width: 126; height: 34; radius: 6; color: "#0a2536"
                 property bool ready: newName.text.trim().length > 0 && !!root.profiles.live_saved && !root.busy
-                border.color: ready ? "#24b8ff" : "#405464"
-                opacity: ready ? 1 : .45
-                Text { anchors.centerIn: parent; text: "+ SAVE AS NEW"; color: ready ? "#d8effb" : "#607786"; font.pixelSize: 9; font.bold: true }
+                border.color: saveAsNew.ready ? "#24b8ff" : "#405464"
+                opacity: saveAsNew.ready ? 1 : .45
+                Text { anchors.centerIn: parent; text: "+ SAVE AS NEW"; color: saveAsNew.ready ? "#d8effb" : "#607786"; font.pixelSize: 9; font.bold: true }
                 MouseArea {
-                    anchors.fill: parent; enabled: parent.ready; cursorShape: Qt.PointingHandCursor
+                    anchors.fill: parent; enabled: saveAsNew.ready; cursorShape: Qt.PointingHandCursor
                     onClicked: { root.captureRequested(newName.text.trim(), ""); newName.text = "" }
                 }
             }

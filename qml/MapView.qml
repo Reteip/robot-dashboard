@@ -328,7 +328,7 @@ Rectangle {
             opacity: root.robotPose.available ? 1 : .45
             Text { anchors.centerIn: parent; text: "⌁ DOCK IS HERE"; color: root.robotPose.available ? "#d8f4e6" : "#607786"; font.pixelSize: 9; font.bold: true }
             MouseArea {
-                anchors.fill: parent; enabled: root.robotPose.available; cursorShape: Qt.PointingHandCursor
+                anchors.fill: parent; enabled: !!root.robotPose.available; cursorShape: Qt.PointingHandCursor
                 onClicked: root.saveRequested("target", itemName.text || "Dock", "dock", true)
             }
         }
@@ -358,13 +358,14 @@ Rectangle {
         }
         Repeater { model: [["dock", "⌁ GO DOCK"], ["undock", "↥ UNDOCK"]]
             delegate: Rectangle {
+                id: dockAction
                 width: 104; height: 34; radius: 6; color: "#10402f"
-                property bool ready: root.dockStatus.dock_set && root.dockStatus.server_ready
-                border.color: ready ? root.accent : "#405464"
-                opacity: ready ? 1 : .45
-                Text { anchors.centerIn: parent; text: modelData[1]; color: parent.ready ? "#d8f4e6" : "#607786"; font.pixelSize: 9; font.bold: true }
+                property bool ready: !!root.dockStatus.dock_set && !!root.dockStatus.server_ready
+                border.color: dockAction.ready ? root.accent : "#405464"
+                opacity: dockAction.ready ? 1 : .45
+                Text { anchors.centerIn: parent; text: modelData[1]; color: dockAction.ready ? "#d8f4e6" : "#607786"; font.pixelSize: 9; font.bold: true }
                 MouseArea {
-                    anchors.fill: parent; enabled: parent.ready; cursorShape: Qt.PointingHandCursor
+                    anchors.fill: parent; enabled: dockAction.ready; cursorShape: Qt.PointingHandCursor
                     onClicked: modelData[0] === "dock" ? root.dockRequested() : root.undockRequested()
                 }
             }

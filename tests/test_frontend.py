@@ -143,13 +143,27 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertIn('value("telemetry.map_pose", ({}))', main)
         self.assertIn("Robot position unknown · localize before capturing the dock", main)
 
+    def test_every_component_imports_the_way_this_runtime_needs(self):
+        # The kiosk runs Qt 5 qmlscene, which rejects versionless imports with
+        # "Library import requires a version" and refuses to load the file.
+        # qmllint here is Qt 6 and accepts both, so it cannot catch this.
+        for path in sorted(QML.glob("*.qml")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.startswith("import "):
+                    continue
+                parts = line.split()
+                self.assertRegex(
+                    parts[-1], r"^\d+\.\d+$",
+                    f"{path.name}: '{line.strip()}' needs an explicit version for Qt 5",
+                )
+
     def test_dock_controls_report_readiness_before_offering_to_drive(self):
         main = self.source("Main.qml")
         map_view = self.source("MapView.qml")
         self.assertIn("⌁ GO DOCK", map_view)
         self.assertIn("↥ UNDOCK", map_view)
         # Both buttons stay disabled until a dock exists and its server runs.
-        self.assertIn("root.dockStatus.dock_set && root.dockStatus.server_ready", map_view)
+        self.assertIn("!!root.dockStatus.dock_set && !!root.dockStatus.server_ready", map_view)
         self.assertIn("No dock set for this map · park in the dock and press DOCK IS HERE", map_view)
         self.assertIn("RETURN QUEUED", map_view)
         self.assertIn('request("/api/dock"', main)
