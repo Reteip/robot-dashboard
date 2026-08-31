@@ -54,11 +54,13 @@ NAVIGATION_LIBRARY = Path(os.environ.get(
     "M3_NAVIGATION_LIBRARY", Path.home() / ".local/state/m3pro/navigation-library.json"
 ))
 HISTORY_COLUMNS = (
-    "timestamp", "battery_voltage", "battery_percent", "cpu_percent",
-    "gpu_percent", "memory_percent", "temperature_c", "jetson_power_w",
+    "timestamp", "battery_voltage", "battery_percent", "host_battery_voltage", "host_battery_percent",
+    "cpu_percent", "gpu_percent", "memory_percent", "temperature_c", "jetson_power_w",
 )
 EYES_LOCK = threading.Lock()
 EYES_PROCESS: subprocess.Popen[str] | None = None
+ACTIVITY_LOCK = threading.Lock()
+LAST_ACTIVITY_MONOTONIC = time.monotonic()
 NAVIGATION_LOCK = threading.Lock()
 NAVIGATION_LIBRARY_LOCK = threading.RLock()
 NAVIGATION_GOAL_PROCESS: subprocess.Popen[str] | None = None
@@ -1116,6 +1118,7 @@ class HistoryBuffer:
                 """CREATE TABLE IF NOT EXISTS telemetry_raw (
                     timestamp INTEGER PRIMARY KEY,
                     battery_voltage REAL, battery_percent REAL,
+                    host_battery_voltage REAL, host_battery_percent REAL,
                     cpu_percent REAL, gpu_percent REAL, memory_percent REAL,
                     temperature_c REAL, jetson_power_w REAL
                 )"""
@@ -1124,6 +1127,7 @@ class HistoryBuffer:
                 """CREATE TABLE IF NOT EXISTS telemetry_hourly (
                     timestamp INTEGER PRIMARY KEY,
                     battery_voltage REAL, battery_percent REAL,
+                    host_battery_voltage REAL, host_battery_percent REAL,
                     cpu_percent REAL, gpu_percent REAL, memory_percent REAL,
                     temperature_c REAL, jetson_power_w REAL,
                     sample_count INTEGER NOT NULL
@@ -1141,18 +1145,20 @@ class HistoryBuffer:
         summary_cutoff = timestamp - self.summary_retention_seconds
         connection.execute(
             """INSERT INTO telemetry_hourly (
-                   timestamp, battery_voltage, battery_percent, cpu_percent,
-                   gpu_percent, memory_percent, temperature_c, jetson_power_w, sample_count
+                  timestamp, battery_voltage, battery_percent, host_battery_voltage, host_battery_percent,
+                  cpu_percent, gpu_percent, memory_percent, temperature_c, jetson_power_w, sample_count
                )
                SELECT (timestamp / 3600) * 3600,
-                      AVG(battery_voltage), AVG(battery_percent), AVG(cpu_percent),
-                      AVG(gpu_percent), AVG(memory_percent), AVG(temperature_c),
+                      AVG(battery_voltage), AVG(battery_percent), AVG(host_battery_voltage), AVG(host_battery_percent),
+                      AVG(cpu_percent), AVG(gpu_percent), AVG(memory_percent), AVG(temperature_c),
                       AVG(jetson_power_w), COUNT(*)
                FROM telemetry_raw WHERE timestamp < ?
                GROUP BY (timestamp / 3600) * 3600
                ON CONFLICT(timestamp) DO UPDATE SET
                    battery_voltage=excluded.battery_voltage,
                    battery_percent=excluded.battery_percent,
+                   host_battery_voltage=excluded.host_battery_voltage,
+                   host_battery_percent=excluded.host_battery_percent,
                    cpu_percent=excluded.cpu_percent,
                    gpu_percent=excluded.gpu_percent,
                    memory_percent=excluded.memory_percent,
@@ -1213,6 +1219,7 @@ class HistoryBuffer:
         telemetry = payload.get("telemetry", {})
         tegra = system.get("tegrastats", {}) if isinstance(system, dict) else {}
         battery = telemetry.get("battery", {}) if isinstance(telemetry, dict) else {}
+        host_battery = telemetry.get("host_battery", {}) if isinstance(telemetry, dict) else {}
         memory_data = system.get("memory", {}) if isinstance(system, dict) else {}
         power = system.get("jetson_power", {}) if isinstance(system, dict) else {}
         temperatures = tegra.get("temperatures_c", {}) if isinstance(tegra, dict) else {}
@@ -1221,6 +1228,8 @@ class HistoryBuffer:
             "timestamp": timestamp,
             "battery_voltage": battery.get("voltage") if battery.get("available") else None,
             "battery_percent": battery.get("percent") if battery.get("available") else None,
+            "host_battery_voltage": host_battery.get("voltage") if host_battery.get("available") else None,
+            "host_battery_percent": host_battery.get("percent") if host_battery.get("available") else None,
             "cpu_percent": tegra.get("cpu_percent", system.get("cpu_percent")) if isinstance(tegra, dict) else system.get("cpu_percent"),
             "gpu_percent": tegra.get("gpu_percent") if tegra.get("available") else None,
             "memory_percent": memory_data.get("percent") if isinstance(memory_data, dict) else None,
@@ -1252,6 +1261,11 @@ class HistoryBuffer:
                 "voltage": sample.get("battery_voltage"),
                 "percent": sample.get("battery_percent"),
             } for sample in reversed(samples) if sample.get("battery_voltage") is not None), None)
+            last_host_battery = next(({
+                "timestamp": sample.get("timestamp"),
+                "voltage": sample.get("host_battery_voltage"),
+                "percent": sample.get("host_battery_percent"),
+            } for sample in reversed(samples) if sample.get("host_battery_voltage") is not None), None)
             if self.database is not None:
                 try:
                     samples = self._sqlite_samples()
@@ -1265,6 +1279,7 @@ class HistoryBuffer:
                 "raw_retention_days": self.raw_retention_seconds // 86400,
                 "summary_retention_days": self.summary_retention_seconds // 86400,
                 "last_battery": last_battery,
+                "last_host_battery": last_host_battery,
                 "samples": samples,
             }
 
@@ -1277,6 +1292,105 @@ def read_text(path: str, default: str = "") -> str:
         return Path(path).read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError):
         return default
+
+
+def record_activity() -> None:
+    """Mark a touch or voice interaction, resetting the standby idle clock."""
+    global LAST_ACTIVITY_MONOTONIC
+    with ACTIVITY_LOCK:
+        LAST_ACTIVITY_MONOTONIC = time.monotonic()
+
+
+def seconds_since_activity() -> float:
+    with ACTIVITY_LOCK:
+        return time.monotonic() - LAST_ACTIVITY_MONOTONIC
+
+
+def call_service_manager(method: str, path: str, body: bytes | None = None, timeout: float = 10) -> tuple[int, object]:
+    """Direct call to the local service manager for background tasks that
+    are not proxying an incoming dashboard request (see proxy_service_manager
+    on the request handler for the client-facing equivalent)."""
+    connection = HTTPConnection(SERVICE_MANAGER_HOST, SERVICE_MANAGER_PORT, timeout=timeout)
+    try:
+        headers = {"X-M3-Service-Token": read_text(str(SERVICE_MANAGER_TOKEN))}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        payload_bytes = response.read()
+        try:
+            payload = json.loads(payload_bytes)
+        except (ValueError, json.JSONDecodeError):
+            payload = None
+        return response.status, payload
+    finally:
+        connection.close()
+
+
+class StandbyIdleMonitor:
+    """Auto-triggers standby after sustained touch/voice inactivity.
+
+    Deliberately never fires while the robot is actively navigating,
+    exploring, or under manual control (service_manager.standby_busy); that
+    busy state itself also counts as activity so the idle clock restarts
+    once the task ends, instead of firing the instant it stops.
+    """
+
+    def __init__(self, poll_interval: float = 5.0) -> None:
+        self.poll_interval = poll_interval
+        self.stopping = threading.Event()
+        self.thread: threading.Thread | None = None
+
+    def _tick(self) -> None:
+        try:
+            status_code, status_payload = call_service_manager("GET", "/v1/standby", timeout=8)
+        except OSError:
+            return
+        if status_code != 200 or not isinstance(status_payload, dict):
+            return
+        if status_payload.get("standing_by"):
+            record_activity()  # Keep the clock fresh for the wake that follows.
+            return
+        speech = robot_telemetry().get("speech", {})
+        if isinstance(speech, dict) and (speech.get("speaking") or str(speech.get("state", "idle")) in ("listening", "speaking")):
+            record_activity()
+        if status_payload.get("busy"):
+            record_activity()
+            return
+        try:
+            config_code, config_payload = call_service_manager("GET", "/v1/standby/config", timeout=8)
+            idle_minutes = int(config_payload["idle_timeout_minutes"]) if config_code == 200 and isinstance(config_payload, dict) else 15
+        except (OSError, KeyError, TypeError, ValueError):
+            idle_minutes = 15
+        if seconds_since_activity() >= idle_minutes * 60:
+            try:
+                call_service_manager("POST", "/v1/standby/enter", b'{"reason":"idle-timeout"}', timeout=90)
+            except OSError as error:
+                print(f"Standby idle-timeout trigger failed: {error}", flush=True)
+            record_activity()
+
+    def _run(self) -> None:
+        while not self.stopping.is_set():
+            try:
+                self._tick()
+            except Exception as error:  # Keep monitoring alive after transient errors.
+                print(f"Standby idle monitor error: {error}", flush=True)
+            self.stopping.wait(self.poll_interval)
+
+    def start(self) -> None:
+        if self.thread and self.thread.is_alive():
+            return
+        self.stopping.clear()
+        self.thread = threading.Thread(target=self._run, name="standby-idle-monitor", daemon=True)
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stopping.set()
+        if self.thread and self.thread.is_alive():
+            self.thread.join(timeout=max(2, self.poll_interval + 1))
+
+
+STANDBY_IDLE_MONITOR = StandbyIdleMonitor()
 
 
 def cpu_temperature() -> float | None:
@@ -1592,6 +1706,7 @@ def robot_telemetry() -> dict[str, object]:
         "motion": {"available": False, "linear_mps": 0.0, "angular_dps": 0.0},
         "command": {"available": False, "sequence": 0, "received": 0, "active": False},
         "battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
+        "host_battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
         "speech": {"available": False, "text": "", "speaking": False, "started": 0},
         "mood": {"available": False, "name": "default", "sequence": 0, "received": 0},
         "activity": {"state": "idle", "label": "READY", "sequence": 0, "until": 0},
@@ -1836,6 +1951,9 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
+        if route in ("/api/standby", "/api/standby/config"):
+            self.proxy_service_manager("GET", route.replace("/api/standby", "/v1/standby", 1))
+            return
         if route == "/api/history":
             payload = json.dumps(HISTORY.snapshot()).encode("utf-8")
             self.send_response(200)
@@ -2019,7 +2137,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
-        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route in ("/api/service-stack/stop", "/api/network/modes", "/api/explore/save-stop", "/api/explore/resume", "/api/reboot/minimal-once"):
+        if route.startswith("/api/services/") or route.startswith("/api/service-profiles/") or route in ("/api/service-stack/stop", "/api/network/modes", "/api/explore/save-stop", "/api/explore/resume", "/api/reboot/minimal-once", "/api/standby/enter", "/api/standby/exit", "/api/standby/config"):
             if not self.headers.get("Content-Type", "").lower().startswith("application/json"):
                 self.send_error(415, "Service controls require application/json")
                 return
@@ -2029,8 +2147,20 @@ class Handler(BaseHTTPRequestHandler):
             manager_path = manager_path.replace("/api/network/modes", "/v1/network/modes", 1)
             manager_path = manager_path.replace("/api/explore", "/v1/explore", 1)
             manager_path = manager_path.replace("/api/reboot/minimal-once", "/v1/profiles/minimal-once/reboot", 1)
+            manager_path = manager_path.replace("/api/standby", "/v1/standby", 1)
             length = min(int(self.headers.get("Content-Length", "0")), 4096)
-            self.proxy_service_manager("POST", manager_path, self.rfile.read(length))
+            proxy_timeout = 90 if route in ("/api/standby/enter", "/api/standby/exit") else 30
+            self.proxy_service_manager("POST", manager_path, self.rfile.read(length), timeout=proxy_timeout)
+            return
+        if route == "/api/activity/touch":
+            record_activity()
+            payload = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
             return
         if route in ("/api/eyes/open", "/api/eyes/close"):
             payload = json.dumps(open_eyes_kiosk() if route.endswith("/open") else close_eyes_kiosk()).encode("utf-8")
@@ -2159,12 +2289,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
-    def proxy_service_manager(self, method: str, path: str, body: bytes | None = None) -> None:
+    def proxy_service_manager(self, method: str, path: str, body: bytes | None = None, timeout: float = 30) -> None:
         # Each child in a bundle deliberately gets up to five seconds for a
         # clean ROS process-group exit before escalation. Larger bundles stop
         # sequentially, so keep the localhost proxy window long enough to
         # report the actual result instead of a misleading timeout.
-        connection = HTTPConnection(SERVICE_MANAGER_HOST, SERVICE_MANAGER_PORT, timeout=30)
+        connection = HTTPConnection(SERVICE_MANAGER_HOST, SERVICE_MANAGER_PORT, timeout=timeout)
         try:
             headers = {"X-M3-Service-Token": read_text(str(SERVICE_MANAGER_TOKEN))}
             if body is not None:
@@ -2200,6 +2330,7 @@ if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     TEGRASTATS.start()
     SAMPLER.start()
+    STANDBY_IDLE_MONITOR.start()
 
     def stop_server(_signum: int, _frame: object) -> None:
         raise KeyboardInterrupt
@@ -2211,6 +2342,7 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         pass
     finally:
+        STANDBY_IDLE_MONITOR.stop()
         SAMPLER.stop()
         TEGRASTATS.stop()
         server.server_close()

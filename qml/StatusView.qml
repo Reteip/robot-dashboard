@@ -169,21 +169,46 @@ Item {
         }
         ConsolePanel {
             Layout.row: 2; Layout.column: 0; Layout.preferredWidth: 320; Layout.fillWidth: true; Layout.fillHeight: true
-            title: "BATTERY"; tag: "3S PACK · EST."; accent: root.cyan
-            Column { anchors.fill: parent; spacing: 4
-                HistoryChart { width: parent.width; height: parent.height * .40; samples: root.history.samples || []; field: "battery_voltage"; accent: root.cyan; floor: 8.7; ceiling: 12.7 }
-                Item { width: parent.width; height: 54
-                    Text { id: batteryPercent; anchors.left: parent.left; anchors.bottom: parent.bottom; text: root.value("telemetry.battery.available", false) ? Math.round(root.number("telemetry.battery.percent", 0)) : "—"; color: "#e8f6ff"; font.pixelSize: 46; font.bold: true }
-                    Text { anchors.left: batteryPercent.right; anchors.leftMargin: 3; anchors.baseline: batteryPercent.baseline; text: "%"; color: root.cyan; font.pixelSize: 16 }
-                    // The voltage is independently anchored to the right edge:
-                    // it can never be pushed outside the battery card by the
-                    // percentage value on the left.
-                    Text { anchors.right: parent.right; anchors.bottom: parent.bottom; text: root.value("telemetry.battery.available", false) ? root.number("telemetry.battery.voltage", 0).toFixed(2) + " V" : "— V"; color: "#cfeaf9"; font.pixelSize: 20; font.family: "monospace" }
+            title: "BATTERY"; tag: "DUAL 3S"; accent: root.cyan
+            Column { anchors.fill: parent; spacing: 2
+                HistoryChart { width: parent.width; height: parent.height * .25; samples: root.history.samples || []; field: "battery_voltage"; accent: root.cyan; floor: 8.7; ceiling: 12.7 }
+                HistoryChart { width: parent.width; height: parent.height * .25; samples: root.history.samples || []; field: "host_battery_voltage"; accent: root.mint; floor: 4.9; ceiling: 5.3 }
+                Row { width: parent.width; height: 32
+                    Column { width: parent.width / 2; anchors.top: parent.top
+                        Text { text: "ROBOT"; color: "#668aa0"; font.pixelSize: 7; font.bold: true; height: 8 }
+                        Row { spacing: 0; height: 24
+                            Text { text: root.value("telemetry.battery.available", false) ? Math.round(root.number("telemetry.battery.percent", 0)) : "—"; color: "#e8f6ff"; font.pixelSize: 24; font.bold: true; lineHeight: 24 }
+                            Text { text: "%"; color: root.cyan; font.pixelSize: 11; anchors.bottom: parent.bottom; anchors.bottomMargin: 2 }
+                        }
+                    }
+                    Column { width: parent.width / 2; anchors.top: parent.top; anchors.right: parent.right; anchors.rightMargin: 2
+                        Text { text: root.value("telemetry.battery.available", false) ? root.number("telemetry.battery.voltage", 0).toFixed(2) + " V" : "— V"; color: "#cfeaf9"; font.pixelSize: 12; font.family: "monospace"; anchors.right: parent.right }
+                    }
                 }
-                Rectangle { width: parent.width; height: 10; radius: 5; color: "#103143"; border.color: "#1b526e"
-                    Rectangle { width: parent.width * Math.max(0, Math.min(1, root.number("telemetry.battery.percent", 0) / 100)); height: parent.height; radius: 5; color: root.cyan }
+                Row { width: parent.width; height: 32
+                    Column { width: parent.width / 2; anchors.top: parent.top
+                        Text { text: "HOST"; color: "#668aa0"; font.pixelSize: 7; font.bold: true; height: 8 }
+                        Row { spacing: 0; height: 24
+                            Text { text: root.value("telemetry.host_battery.available", false) ? Math.round(root.number("telemetry.host_battery.percent", 0)) : "—"; color: "#e8f6ff"; font.pixelSize: 24; font.bold: true; lineHeight: 24 }
+                            Text { text: "%"; color: root.mint; font.pixelSize: 11; anchors.bottom: parent.bottom; anchors.bottomMargin: 2 }
+                        }
+                    }
+                    Column { width: parent.width / 2; anchors.top: parent.top; anchors.right: parent.right; anchors.rightMargin: 2
+                        Text { text: root.value("telemetry.host_battery.available", false) ? root.number("telemetry.host_battery.voltage", 0).toFixed(2) + " V" : "— V"; color: "#a0c0d0"; font.pixelSize: 12; font.family: "monospace"; anchors.right: parent.right }
+                    }
                 }
-                Text { text: root.value("telemetry.battery.available", false) ? "Estimated from live pack voltage" : "Waiting for battery"; color: "#769ab0"; font.pixelSize: 10; horizontalAlignment: Text.AlignHCenter; width: parent.width }
+                Row { width: parent.width; height: 6; spacing: 2
+                    Rectangle { width: parent.width / 2 - 1; height: parent.height; radius: 2; color: "#103143"; border.color: "#1b526e"; border.width: 1
+                        Rectangle { width: parent.width * Math.max(0, Math.min(1, root.number("telemetry.battery.percent", 0) / 100)); height: parent.height; radius: 2; color: root.cyan }
+                    }
+                    Rectangle { width: parent.width / 2 - 1; height: parent.height; radius: 2; color: "#103143"; border.color: "#1b526e"; border.width: 1
+                        Rectangle { width: parent.width * Math.max(0, Math.min(1, root.number("telemetry.host_battery.percent", 0) / 100)); height: parent.height; radius: 2; color: root.mint }
+                    }
+                }
+                Row { width: parent.width; height: 8
+                    Text { width: parent.width / 2; text: "ROS: M3 Pro"; color: "#769ab0"; font.pixelSize: 6; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight }
+                    Text { width: parent.width / 2; text: "Jetson: E351S"; color: "#769ab0"; font.pixelSize: 6; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight }
+                }
             }
         }
         ConsolePanel {

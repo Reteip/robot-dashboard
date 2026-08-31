@@ -39,6 +39,12 @@ TOKEN_FILE = STATE_DIR / "service-token"
 ONE_SHOT_BOOT_PROFILE_FILE = STATE_DIR / "one-shot-boot-profile.json"
 MOTION_INHIBIT_FILE = STATE_DIR / "motion-inhibit"
 RESUME_REQUEST_FILE = STATE_DIR / "explore-resume-request.json"
+STANDBY_SNAPSHOT_FILE = STATE_DIR / "standby-snapshot.json"
+STANDBY_CONFIG_FILE = STATE_DIR / "standby-config.json"
+DEFAULT_STANDBY_IDLE_MINUTES = 15
+MIN_STANDBY_IDLE_MINUTES = 1
+MAX_STANDBY_IDLE_MINUTES = 180
+ARM_SERIAL_DEVICE = Path(os.environ.get("M3_ARM_SERIAL_DEVICE", "/dev/myserial"))
 ROS_ENV = Path(os.environ.get("M3_ROS_ENV", ROBOT_WS / "startup/ros-env.sh"))
 WIFI_ADAPTERS = {
     "onboard": {"interface": "wlP1p1s0", "wifi": "wifihaar", "hotspot": "Hotspot", "label": "ONBOARD"},
@@ -64,6 +70,44 @@ def load_json_object(path: Path) -> dict[str, object] | None:
         return value if isinstance(value, dict) else None
     except (OSError, TypeError, ValueError, json.JSONDecodeError):
         return None
+
+
+def get_standby_config() -> dict[str, object]:
+    stored = load_json_object(STANDBY_CONFIG_FILE) or {}
+    try:
+        minutes = int(stored.get("idle_timeout_minutes", DEFAULT_STANDBY_IDLE_MINUTES))
+    except (TypeError, ValueError):
+        minutes = DEFAULT_STANDBY_IDLE_MINUTES
+    minutes = max(MIN_STANDBY_IDLE_MINUTES, min(MAX_STANDBY_IDLE_MINUTES, minutes))
+    return {"idle_timeout_minutes": minutes}
+
+
+def set_standby_config(idle_timeout_minutes: object) -> dict[str, object]:
+    try:
+        minutes = int(idle_timeout_minutes)
+    except (TypeError, ValueError) as error:
+        raise ValueError("idle_timeout_minutes must be a number") from error
+    minutes = max(MIN_STANDBY_IDLE_MINUTES, min(MAX_STANDBY_IDLE_MINUTES, minutes))
+    atomic_json_write(STANDBY_CONFIG_FILE, {"idle_timeout_minutes": minutes})
+    return {"idle_timeout_minutes": minutes}
+
+
+def arm_torque_frame(enabled: bool) -> bytes:
+    """Build the raw ARM_TORQUE serial frame the M3 Pro controller firmware
+    expects, matching the vendor protocol in ~/config_robot.py
+    (MicroROS_Robot.set_arm_torque): a fixed HEAD/DEVICE_ID/checksum framing
+    around a single command byte. Reimplemented here, self-contained, so the
+    dashboard does not depend on that external script. This is the only
+    documented way to actually de-energize the arm servos: the "arm" ROS
+    launch is merely a status/feedback publisher and has no effect on
+    firmware-level torque state.
+    """
+    head, device_id, order = 0xFF, 0xFC, 0x22
+    complement = 257 - device_id
+    value = 1 if enabled else 0
+    length = 1
+    checksum = (head + device_id + (length + 0x03) + order + (complement + value)) % 256
+    return bytes([head, device_id, length + 0x03, order, value, checksum])
 
 
 def kiosk_definition() -> "ServiceDefinition":
@@ -127,6 +171,7 @@ HEALTH_TOPICS = {
     "arm": ("/arm_status/arm_joint",),
     "openclaw_bridge": ("/tts",),
     "telemetry": ("/rosout",),
+    "host_battery": ("/host_battery",),
     "gmapping": ("/map",), "cartographer": ("/map",), "slam_toolbox": ("/map",),
     "nav2": ("/plan", "/cmd_vel"), "road_network": ("/road_net_nav",),
     "explore": ("/explore/status", "/map", "/scan", "/explore/depth_obstacles", "/plan", "/cmd_vel"),
@@ -276,6 +321,7 @@ def service_catalog() -> dict[str, ServiceDefinition]:
         ServiceDefinition("openclaw_gateway", "OpenClaw Gateway", "intelligence", "OpenClaw user gateway", "systemctl --user start openclaw-gateway.service; exec sleep infinity", "openclaw-gateway|openclaw gateway", detail={"unit": "openclaw-gateway.service"}, stop_command="systemctl --user stop openclaw-gateway.service"),
         ServiceDefinition("openclaw_bridge", "OpenClaw Bridge", "intelligence", "ROS commands, replies and TTS bridge", ROS_PREFIX + f"exec ros2 run multi_brains_pre openclaw_bridge --ros-args --params-file {ROBOT_WS}/install/m3pro_bringup/share/m3pro_bringup/config/common.yaml", "ros2 run multi_brains_pre openclaw_bridge", ("/openclaw_bridge",), ("openclaw_gateway", "mcp"), detail={"topics": "/tts", "node": "/openclaw_bridge"}),
         ServiceDefinition("telemetry", "Telemetry Collector", "system", "ROS and Jetson telemetry persisted to SQLite", ROS_PREFIX + f"exec /usr/bin/python3 {ROOT}/telemetry.py", "python3 .*/robot-dashboard/telemetry.py", ("/m3_dashboard_telemetry",), detail={"storage": "SQLite", "database": str(ROOT / "data/telemetry.sqlite3")}, health_file="/tmp/m3-dashboard-telemetry.json", health_max_age=15),
+        ServiceDefinition("host_battery", "Host Battery Monitor", "system", "Jetson VDD_IN rail voltage as a host battery health proxy", ROS_PREFIX + f"exec /usr/bin/python3 {ROOT}/host_battery_publisher.py", "python3 .*/robot-dashboard/host_battery_publisher.py", ("/host_battery_publisher",), detail={"sensor": "INA3221 VDD_IN", "topic": "/host_battery"}),
         ServiceDefinition("dashboard_api", "Dashboard API", "system", "Local dashboard web and telemetry API", f"exec /usr/bin/python3 {ROOT}/server.py", "python3 .*/robot-dashboard/server.py", detail={"endpoint": "127.0.0.1:8765"}),
         kiosk_definition(),
         ServiceDefinition("audio", "Audio Routing", "system", "USB C-Media microphone and speaker defaults", "pactl set-default-sink alsa_output.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.analog-stereo || true; pactl set-default-source alsa_input.usb-C-Media_Electronics_Inc._USB_Audio_Device-00.mono-fallback || true; exec sleep infinity", "m3pro-audio-routing", detail={"input": "USB C-Media microphone", "output": "USB C-Media speaker"}),
@@ -283,7 +329,7 @@ def service_catalog() -> dict[str, ServiceDefinition]:
         ServiceDefinition("cartographer", "Cartographer", "mapping", "2D graph-based mapping", ROS_PREFIX + "exec ros2 launch slam_mapping cartographer.launch.py", "ros2 launch slam_mapping cartographer.launch.py", ("/cartographer_node",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "cartographer"), True, {"output": "raster map · pbstream"}),
         ServiceDefinition("slam_toolbox", "Slam Toolbox", "mapping", "Online asynchronous 2D mapping", ROS_PREFIX + "exec ros2 launch slam_mapping online_async_launch.py", "ros2 launch slam_mapping online_async_launch.py", ("/slam_toolbox",), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "slam_toolbox"), True, {"output": "raster map · pose graph"}),
         ServiceDefinition("rtabmap", "RTAB-Map", "mapping", "RGB-D mapping and localization", ROS_PREFIX + "exec ros2 launch rtabmap_launch rtabmap.launch.py rgb_topic:=/camera/color/image_raw depth_topic:=/camera/depth/image_raw camera_info_topic:=/camera/color/camera_info odom_topic:=/odom", "ros2 launch rtabmap_launch rtabmap.launch.py", (), ("controller", "base", "odometry"), tuple(x for x in MAPPERS + LOCALIZERS if x != "rtabmap"), True, {"output": "~/.ros/rtabmap.db"}),
-        ServiceDefinition("explore", "Autonomous Explore", "mapping", "Drives the house autonomously to build a full map, avoiding obstacles with lidar + depth camera", ROS_PREFIX + "exec ros2 launch explore_frontier explore.launch.py", "ros2 launch explore_frontier explore.launch.py", ("/frontier_explorer", "/bt_navigator", "/controller_server", "/collision_monitor", "/slam_toolbox"), ("controller", "base", "odometry", "model_tf"), tuple(x for x in MAPPERS + LOCALIZERS if x != "explore"), True, {"mapper": "Slam Toolbox", "planning": "Nav2 validated frontier staging goals", "obstacle avoidance": "collision monitor · lidar (/scan) + depth camera (/camera/depth/points)", "stops when": "no reachable frontiers remain", "output": f"{MAP_PREFIX}.yaml · latest.pgm (auto-saved on completion)"}),
+        ServiceDefinition("explore", "Autonomous Explore", "mapping", "Drives the house autonomously to build a full map, avoiding obstacles with lidar + depth camera", ROS_PREFIX + "exec ros2 launch explore_frontier explore.launch.py", "ros2 launch explore_frontier explore.launch.py", ("/frontier_explorer", "/explore_directional_safety_gate", "/bt_navigator", "/controller_server", "/collision_monitor", "/slam_toolbox"), ("controller", "base", "odometry", "model_tf"), tuple(x for x in MAPPERS + LOCALIZERS if x != "explore"), True, {"mapper": "Slam Toolbox", "planning": "Nav2 validated frontier staging goals", "obstacle avoidance": "directional front guard · collision monitor · lidar (/scan) + depth camera (/camera/depth/points)", "stops when": "no reachable frontiers remain", "output": f"{MAP_PREFIX}.yaml · latest.pgm (auto-saved on completion)"}),
         ServiceDefinition("nav2", "Navigation", "mode", "Nav2 targets and ordered waypoints with AMCL on the latest saved map", ROS_PREFIX + f"exec ros2 launch M3Pro_navigation navigation2.launch.py map:={MAP_PREFIX}.yaml use_composition:=False", rf"ros2 launch M3Pro_navigation navigation2.launch.py.*map:={re.escape(str(MAP_PREFIX))}\.yaml.*use_composition:=False", ("/bt_navigator", "/controller_server", "/waypoint_follower", "/amcl", "/map_server"), ("controller", "base", "odometry", "model_tf"), tuple(MAPPERS + ("cartographer_localization", "road_network", "remote_control", "keyboard_control")), True, {"localization": "AMCL", "map": f"{MAP_PREFIX}.yaml", "targets": "Single goal · ordered waypoint route", "process model": "Separate lifecycle nodes", "safety": "Stops manual control and mapping before launch"}),
         ServiceDefinition("cartographer_localization", "Rapid Relocalization", "mode", "Cartographer pbstream localization", ROS_PREFIX + "exec ros2 launch M3Pro_navigation cartographer_localization.launch.py", "ros2 launch M3Pro_navigation cartographer_localization.launch.py", ("/cartographer_node",), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "road_network", "remote_control", "keyboard_control")), True, {"map": "pbstream"}),
         ServiceDefinition("road_network", "Road Network", "mode", "Docker road-network navigation stack", f"{ROADNET} start; exec sleep infinity", "docker.*roadnet|roadnet_nav2.launch.py", (), ("controller", "base", "odometry"), tuple(MAPPERS + ("nav2", "cartographer_localization", "remote_control", "keyboard_control")), True, {"container": "roadnet", "map": "map.yaml · map.geojson"}, f"{ROADNET} off"),
@@ -295,9 +341,44 @@ def service_catalog() -> dict[str, ServiceDefinition]:
 
 
 CATALOG = service_catalog()
-STANDARD_PROFILE = ("controller", "base", "odometry", "robot_model", "arm", "mcp", "vision", "arm_intelligence", "asr", "openclaw_gateway", "openclaw_bridge", "audio", "telemetry", "dashboard_api")
+STANDARD_PROFILE = ("controller", "base", "odometry", "robot_model", "arm", "mcp", "vision", "arm_intelligence", "asr", "openclaw_gateway", "openclaw_bridge", "audio", "telemetry", "host_battery", "dashboard_api")
 PRIMARY_SERVICES = STANDARD_PROFILE + ("kiosk",)
 MINIMAL_ONCE_PROFILE = ("controller", "telemetry", "dashboard_api", "kiosk")
+
+# Standby keeps only the services needed to detect a wake trigger (touch or
+# voice) and to speak/show the wake reaction. Everything else that can move
+# the chassis, arm, or sensors (base/camera/lidar, odometry, robot model,
+# arm, mcp, vision, arm intelligence, mapping/navigation/manual control) is
+# fully stopped rather than merely inhibited, per the deliberate "deep"
+# standby design: it saves the most power and CPU at the cost of a few
+# seconds of relaunch time on wake.
+STANDBY_KEEP_ALIVE = frozenset({
+    "controller", "asr", "openclaw_gateway", "openclaw_bridge", "audio",
+    "telemetry", "host_battery", "dashboard_api", "kiosk",
+})
+# A robot actively navigating, exploring, or under manual control is
+# considered "busy": the idle-timeout monitor must never yank the wheels,
+# lidar or nav stack out from under an in-progress task. The manual Standby
+# button is exempt from this check by design - it always cancels the active
+# task first (see ServiceManager.enter_standby).
+STANDBY_BUSY_GROUPS = frozenset({"mapping", "mode", "manual"})
+
+
+def _default_standby_restore_order() -> tuple[str, ...]:
+    """Leaf services eligible for standby stop/restore, in a dependency-safe
+    order derived from their declaration order in the catalog above (parents
+    and their dependencies are always declared before the services that
+    depend on them)."""
+    excluded_groups = {"system", "mapping_action"}
+    return tuple(
+        service_id for service_id, definition in CATALOG.items()
+        if service_id not in STANDBY_KEEP_ALIVE
+        and not definition.children
+        and definition.group not in excluded_groups
+    )
+
+
+STANDBY_RESTORE_ORDER = _default_standby_restore_order()
 
 
 def service_token() -> str:
@@ -330,6 +411,18 @@ class ServiceManager:
         self._crash_restarts: dict[str, int] = {}
         self._clock_wall = time.time()
         self._clock_monotonic = time.monotonic()
+
+    def clear_stale_explore_inhibit(self) -> bool:
+        try:
+            reason = MOTION_INHIBIT_FILE.read_text(encoding="utf-8").strip()
+        except OSError:
+            return False
+        if reason != "explore":
+            return False
+        if self._external_pid(CATALOG["explore"].process_pattern) is not None:
+            return False
+        MOTION_INHIBIT_FILE.unlink(missing_ok=True)
+        return True
 
     # Autostart only launches each service once at manager startup (see
     # main()). A service that crashes afterwards - e.g. asr_detect/
@@ -1012,6 +1105,141 @@ class ServiceManager:
         subprocess.Popen(["/usr/bin/bash", "-lc", "sleep 1; sudo /sbin/reboot"], start_new_session=True)
         return {"armed": payload, "rebooting": True}
 
+    def standby_busy(self) -> bool:
+        """True while an active nav/explore/mapping/manual-control task is
+        running, so the idle-timeout monitor can leave it alone."""
+        nodes = self.ros_nodes()
+        processes = self.process_snapshot()
+        for service_id in STANDBY_RESTORE_ORDER:
+            if CATALOG[service_id].group not in STANDBY_BUSY_GROUPS:
+                continue
+            if self.status(service_id, nodes, processes)["state"] in ("running", "external", "degraded", "starting"):
+                return True
+        return False
+
+    def standby_status(self) -> dict[str, object]:
+        snapshot = load_json_object(STANDBY_SNAPSHOT_FILE)
+        if snapshot is None:
+            return {"standing_by": False, "busy": self.standby_busy()}
+        return {
+            "standing_by": True,
+            "reason": snapshot.get("reason", "manual"),
+            "entered_at": snapshot.get("entered_at", 0),
+            "services": snapshot.get("services", []),
+            "busy": False,
+        }
+
+    def set_arm_torque(self, enabled: bool) -> dict[str, object]:
+        """Best-effort ARM_TORQUE serial command - NOT currently effective.
+
+        This project originally targeted the legacy raw command protocol
+        documented in ~/config_robot.py (HEAD/DEVICE_ID/checksum framing,
+        used by ~/calibrate_arm.py). Live diagnosis on this robot proved
+        that protocol is no longer implemented by the currently-flashed
+        controller firmware: reading back the firmware version (the
+        vendor's own read command) never receives a reply in that format at
+        all - the serial link only carries continuous micro-ROS/XRCE-DDS
+        session traffic (distinct 0x7E-delimited framing), regardless of
+        what legacy command bytes are sent. There is also no ROS topic,
+        service, or message field anywhere in this robot's ROS workspace
+        that exposes arm torque control. In short: with the current
+        firmware, there is currently no software-controllable way to cut
+        real arm torque on this hardware. This method is kept, byte-correct
+        and unit-tested, as a ready-to-use hook in case a future firmware
+        update restores support for the legacy protocol - but it is
+        deliberately NOT called from enter_standby/exit_standby, since
+        invoking it today only adds a needless controller stop/restart
+        cycle for zero actual effect.
+        """
+        with self.lock:
+            controller_was_running = self.status("controller", set())["state"] in ("running", "external", "degraded", "starting")
+            if controller_was_running:
+                self.stop("controller")
+            try:
+                try:
+                    import serial
+                except ImportError as error:
+                    raise RuntimeError(f"pyserial is not available: {error}") from error
+                try:
+                    with serial.Serial(str(ARM_SERIAL_DEVICE), 2000000, timeout=0.2) as connection:
+                        time.sleep(0.1)  # Let the USB-serial adapter settle after opening.
+                        connection.write(arm_torque_frame(enabled))
+                        connection.flush()
+                        # Match ~/calibrate_arm.py's own proven timing around
+                        # set_arm_torque (a 0.5s pause after each toggle) so
+                        # the firmware has a comfortable window to fully
+                        # process the command before this connection closes
+                        # and the port is handed back to micro_ros_agent.
+                        time.sleep(0.5)
+                except (OSError, serial.SerialException) as error:
+                    raise RuntimeError(f"Arm torque command failed: {error}") from error
+            finally:
+                if controller_was_running:
+                    self.start("controller")
+            return {"ok": True, "torque_enabled": enabled, "controller_restarted": controller_was_running}
+
+    def enter_standby(self, reason: str = "manual") -> dict[str, object]:
+        if load_json_object(STANDBY_SNAPSHOT_FILE) is not None:
+            raise RuntimeError("Already in standby")
+        nodes = self.ros_nodes()
+        processes = self.process_snapshot()
+        running_before = [
+            service_id for service_id in STANDBY_RESTORE_ORDER
+            if self.status(service_id, nodes, processes)["state"] in ("running", "external", "degraded", "starting")
+        ]
+        # Persist the snapshot before stopping anything, so a crash mid-stop
+        # still leaves enough information to restore the same mode later.
+        atomic_json_write(STANDBY_SNAPSHOT_FILE, {
+            "reason": reason, "entered_at": time.time(), "services": running_before,
+        })
+        stopped, errors = [], []
+        for service_id in reversed(running_before):
+            try:
+                if service_id == "explore":
+                    # Save the pose graph/map before tearing explore down so
+                    # a forced standby mid-exploration can resume cleanly.
+                    self.save_and_stop_explore()
+                    stopped.append("explore")
+                else:
+                    stopped.append(self.stop(service_id)["id"])
+            except RuntimeError as error:
+                errors.append({"service": service_id, "error": str(error)})
+        # Real arm torque cut is NOT called here: this hardware's current
+        # firmware doesn't implement the legacy command protocol that would
+        # be needed (see set_arm_torque's docstring for the live evidence).
+        # Stopping the "arm" ROS status node above is the only real effect
+        # standby currently has on the arm.
+        return {"standing_by": True, "reason": reason, "stopped": stopped, "errors": errors, "restore": running_before}
+
+    def exit_standby(self) -> dict[str, object]:
+        snapshot = load_json_object(STANDBY_SNAPSHOT_FILE)
+        if snapshot is None:
+            return {"standing_by": False, "already_awake": True}
+        STANDBY_SNAPSHOT_FILE.unlink(missing_ok=True)
+        services_to_restore = {value for value in snapshot.get("services", []) if value in CATALOG}
+        restored, errors = [], []
+        # Waking is a direct, explicit user action (touch/voice), not an
+        # unattended crash respawn, so relaunching motion-critical services
+        # here is intentional and consistent with that action.
+        for service_id in STANDBY_RESTORE_ORDER:
+            if service_id not in services_to_restore or service_id == "explore":
+                continue
+            try:
+                restored.append(self.start(service_id)["id"])
+            except RuntimeError as error:
+                errors.append({"service": service_id, "error": str(error)})
+        if "explore" in services_to_restore:
+            try:
+                resume_info = self.explore_resume_info()
+                if resume_info["available"]:
+                    self.resume_explore("saved_pose")
+                else:
+                    self.start_with_dependencies("explore")
+                restored.append("explore")
+            except RuntimeError as error:
+                errors.append({"service": "explore", "error": str(error)})
+        return {"standing_by": False, "restored": restored, "errors": errors}
+
 
 MANAGER = ServiceManager()
 
@@ -1031,6 +1259,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if parts == ["v1", "services"]: return self._json(200, MANAGER.snapshot())
             if parts == ["v1", "network", "modes"]: return self._json(200, MANAGER.network_modes())
+            if parts == ["v1", "standby"]: return self._json(200, MANAGER.standby_status())
+            if parts == ["v1", "standby", "config"]: return self._json(200, get_standby_config())
             if len(parts) == 3 and parts[:2] == ["v1", "services"]: return self._json(200, MANAGER.status(parts[2]))
             if len(parts) == 4 and parts[:2] == ["v1", "services"] and parts[3] == "logs": return self._json(200, {"lines": MANAGER.tail(parts[2])})
             self._json(404, {"error": "Not found"})
@@ -1053,6 +1283,9 @@ class Handler(BaseHTTPRequestHandler):
             if parts == ["v1", "stack", "stop"] and body.get("confirm") is True: return self._json(200, MANAGER.stop_stack())
             if parts == ["v1", "explore", "save-stop"]: return self._json(200, MANAGER.save_and_stop_explore())
             if parts == ["v1", "explore", "resume"]: return self._json(200, MANAGER.resume_explore(str(body.get("mode", "saved_pose"))))
+            if parts == ["v1", "standby", "enter"]: return self._json(200, MANAGER.enter_standby(str(body.get("reason", "manual"))))
+            if parts == ["v1", "standby", "exit"]: return self._json(200, MANAGER.exit_standby())
+            if parts == ["v1", "standby", "config"]: return self._json(200, set_standby_config(body.get("idle_timeout_minutes")))
             self._json(404, {"error": "Not found"})
         except (KeyError, ValueError, json.JSONDecodeError) as error: self._json(400, {"error": str(error)})
         except RuntimeError as error: self._json(409, {"error": str(error)})
@@ -1063,6 +1296,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     GRAPH.start()
+    MANAGER.clear_stale_explore_inhibit()
     server = ThreadingHTTPServer(("127.0.0.1", 8766), Handler)
     one_shot = MANAGER._load_one_shot_boot_profile()
     if one_shot is not None:

@@ -293,6 +293,53 @@ class NativeFrontendContractTests(unittest.TestCase):
         self.assertNotIn("tracking", main.lower())
         self.assertNotIn("xset s off -dpms", kiosk)
 
+    def test_standby_wakes_on_any_touch_and_reuses_the_sleeping_eyes(self):
+        main = self.source("Main.qml")
+        self.assertIn("property bool standingBy: false", main)
+        self.assertIn("property bool wakingUp: false", main)
+        self.assertIn('mood: (app.eyesSleeping || app.standingBy) ? "sleeping" : app.eyeMood', main)
+        self.assertIn("function registerTouchActivity()", main)
+        self.assertIn('request("/api/activity/touch", "POST"', main)
+        self.assertIn("if (standingBy) wakeFromStandby()", main)
+        self.assertIn('request("/api/standby/exit", "POST"', main)
+        self.assertIn("propagateComposedEvents: true", main)
+        self.assertIn("app.registerTouchActivity(); mouse.accepted = false", main)
+        self.assertIn('text: "WAKING UP…"', main)
+
+    def test_standby_never_fires_mid_task_and_button_lives_in_services(self):
+        main = self.source("Main.qml")
+        services = self.source("ServicesView.qml")
+        self.assertIn("function enterStandby()", main)
+        self.assertIn('request("/api/standby/enter", "POST"', main)
+        self.assertIn("function pollStandby()", main)
+        self.assertIn('request("/api/standby", "GET"', main)
+        self.assertIn("signal enterStandby()", services)
+        self.assertIn("signal wakeFromStandby()", services)
+        self.assertIn('root.standingBy ? "☼  WAKE UP" : "☾  STANDBY"', services)
+        self.assertIn("onClicked: root.standingBy ? root.wakeFromStandby() : root.enterStandby()", services)
+
+    def test_standby_idle_timeout_is_configurable_in_its_own_dialog(self):
+        main = self.source("Main.qml")
+        services = self.source("ServicesView.qml")
+        dialog = self.source("StandbyDialog.qml")
+        self.assertIn("function setStandbyIdleMinutes(minutes)", main)
+        self.assertIn('request("/api/standby/config", "POST"', main)
+        self.assertIn("StandbyDialog {", main)
+        self.assertIn("signal openStandbySettings()", services)
+        self.assertIn("onClicked: root.openStandbySettings()", services)
+        self.assertIn("signal applyIdleMinutes(int minutes)", dialog)
+        self.assertIn("Never triggers while the robot is actively navigating, exploring, or under manual control", dialog)
+
+    def test_standby_surfaces_partial_errors_instead_of_a_silent_success(self):
+        main = self.source("Main.qml")
+        # A 200 OK response from /api/standby/enter or /exit can still carry
+        # a non-empty "errors" array (e.g. one service failed to stop/start
+        # while the rest succeeded) - this must reach the user, not be
+        # silently treated as a clean success.
+        self.assertIn("function summarizePartialErrors(data)", main)
+        self.assertIn('"Standby, but with issues · "', main)
+        self.assertIn('"Awake, but with issues · "', main)
+
 
 if __name__ == "__main__":
     unittest.main()

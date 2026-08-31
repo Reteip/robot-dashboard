@@ -39,6 +39,12 @@ ApplicationWindow {
     property string standardBusyAction: ""
     property string pendingServiceId: ""
     property string pendingServiceAction: ""
+    property bool standingBy: false
+    property bool standbyBusy: false
+    property bool wakingUp: false
+    property bool standbyActionBusy: false
+    property var wakingServiceIds: []
+    property int standbyIdleMinutes: 15
     property string lightPreset: "auto"
     property int lightBrightness: 100
     property bool mapSaveBusy: false
@@ -94,7 +100,7 @@ ApplicationWindow {
         // result instead of showing a false timeout while Stop is succeeding.
         var navigationRequest = method === "POST" && path.indexOf("/api/navigation/") === 0
         var serviceActionRequest = method === "POST" && (path.indexOf("/api/services/") === 0 || path === "/api/map/save" || path === "/api/explore/save-stop" || path === "/api/explore/resume")
-        var stackActionRequest = method === "POST" && (path.indexOf("/api/service-profiles/") === 0 || path.indexOf("/api/service-stack/") === 0)
+        var stackActionRequest = method === "POST" && (path.indexOf("/api/service-profiles/") === 0 || path.indexOf("/api/service-stack/") === 0 || path === "/api/standby/enter" || path === "/api/standby/exit")
         xhr.timeout = stackActionRequest ? 120000 : navigationRequest ? 25000 : serviceActionRequest ? 15000 : 4000
         if (body !== undefined) xhr.setRequestHeader("Content-Type", "application/json")
         xhr.send(body === undefined ? null : JSON.stringify(body))
@@ -142,6 +148,7 @@ ApplicationWindow {
         request("/api/eyes/state", "GET", undefined, function(data, error) {
             if (!error && !data.active && activePage === 0) { activePage = 1; refreshHistory() }
         })
+        pollStandby()
     }
     function refreshVoice() {
         request("/api/voice/state", "GET", undefined, function(data, error) {
@@ -153,6 +160,83 @@ ApplicationWindow {
             if (nextState === "listening") eyeMood = "listening"
             else if (nextState === "speaking" || speech.speaking) eyeMood = "speaking"
             else if (eyeMood === "listening" || eyeMood === "speaking") eyeMood = "awake"
+        })
+    }
+    // Standby: any screen touch resets the idle clock and, while asleep,
+    // wakes the robot immediately (see the full-screen activity MouseArea
+    // below). The Services view exposes a manual Standby button that always
+    // forces the active task to cancel first (server-side), regardless of
+    // idle time.
+    function pollStandby() {
+        request("/api/standby", "GET", undefined, function(data, error) {
+            if (error) return
+            var payload = data || ({})
+            standbyBusy = !!payload.busy
+            var nowStandingBy = !!payload.standing_by
+            if (nowStandingBy) wakingUp = false
+            standingBy = nowStandingBy
+        })
+        if (wakingUp && wakingServiceIds.length > 0) {
+            request("/api/services", "GET", undefined, function(data, error) {
+                if (error) return
+                var list = (data || {}).services || []
+                var pending = false
+                for (var i = 0; i < wakingServiceIds.length && !pending; ++i) {
+                    for (var j = 0; j < list.length; ++j) {
+                        if (list[j].id === wakingServiceIds[i] && list[j].state === "starting") { pending = true; break }
+                    }
+                }
+                if (!pending) { wakingUp = false; wakingServiceIds = [] }
+            })
+        }
+    }
+    function registerTouchActivity() {
+        request("/api/activity/touch", "POST", {}, function() {})
+        if (standingBy) wakeFromStandby()
+    }
+    function summarizePartialErrors(data) {
+        var errors = (data || {}).errors || []
+        if (!errors.length) return ""
+        var parts = []
+        for (var i = 0; i < errors.length; ++i) parts.push(String(errors[i].service || "?") + ": " + String(errors[i].error || "failed"))
+        return parts.join(" · ")
+    }
+    function wakeFromStandby() {
+        if (!standingBy || wakingUp) return
+        wakingUp = true
+        notice = "Waking up…"
+        request("/api/standby/exit", "POST", {}, function(data, error) {
+            if (error) { wakingUp = false; notice = "Wake failed · " + error; return }
+            wakingServiceIds = (data || {}).restored || []
+            standingBy = false
+            var partial = summarizePartialErrors(data)
+            notice = partial ? ("Awake, but with issues · " + partial) : (wakingServiceIds.length ? "Waking up · restoring " + wakingServiceIds.length + " service(s)…" : "Awake")
+            refreshServices()
+        })
+    }
+    function enterStandby() {
+        if (standbyActionBusy || standingBy) return
+        standbyActionBusy = true
+        notice = "Entering standby…"
+        request("/api/standby/enter", "POST", {reason: "manual"}, function(data, error) {
+            standbyActionBusy = false
+            if (error) { notice = "Standby failed · " + error; return }
+            standingBy = true
+            var partial = summarizePartialErrors(data)
+            notice = partial ? ("Standby, but with issues · " + partial) : "Standby · services stopped"
+            refreshServices()
+        })
+    }
+    function fetchStandbyConfig() {
+        request("/api/standby/config", "GET", undefined, function(data, error) {
+            if (!error) standbyIdleMinutes = Number((data || {}).idle_timeout_minutes || standbyIdleMinutes)
+        })
+    }
+    function setStandbyIdleMinutes(minutes) {
+        request("/api/standby/config", "POST", {idle_timeout_minutes: minutes}, function(data, error) {
+            if (error) { notice = "Standby timeout update failed · " + error; return }
+            standbyIdleMinutes = Number((data || {}).idle_timeout_minutes || minutes)
+            notice = "Standby idle timeout · " + standbyIdleMinutes + " min"
         })
     }
     function deriveEyeMood(data) {
@@ -465,6 +549,7 @@ ApplicationWindow {
         // Load the service model eagerly. This keeps Services drawable when it
         // is selected during kiosk startup as well as after normal navigation.
         refreshServices()
+        fetchStandbyConfig()
     }
     Timer { interval: 2000; running: true; repeat: true; onTriggered: app.refresh() }
     Timer { interval: 150; running: true; repeat: true; onTriggered: app.refreshVoice() }
@@ -524,7 +609,7 @@ ApplicationWindow {
                     Image { anchors.fill: parent; source: "../assets/crt-screen-texture.png"; fillMode: Image.Stretch; smooth: true }
                     EyesFace {
                         anchors.fill: parent
-                        mood: app.eyesSleeping ? "sleeping" : app.eyeMood
+                        mood: (app.eyesSleeping || app.standingBy) ? "sleeping" : app.eyeMood
                         voiceState: app.voiceState
                         whisperMode: app.whisperMode
                         activity: app.voiceActivity
@@ -560,6 +645,16 @@ ApplicationWindow {
                             PauseAnimation { duration: 1100 }
                         }
                     }
+                    // A subtle status line while the standby-restored services
+                    // relaunch; the eyes themselves already opened on wake.
+                    Row {
+                        visible: app.wakingUp
+                        anchors.bottom: parent.bottom; anchors.bottomMargin: screen.height * .06
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: 8
+                        BusyIndicator { width: 20; height: 20; running: app.wakingUp; palette.highlight: "#b9eaff" }
+                        Text { anchors.verticalCenter: parent.verticalCenter; text: "WAKING UP…"; color: "#b9eaff"; font.pixelSize: 12; font.bold: true; font.letterSpacing: 1 }
+                    }
                 }
                 Image { x: crtStage.width * .175; y: crtStage.height * .831; width: crtStage.width * .151; height: crtStage.height * .091; source: app.eyesButtonPressed ? "../assets/crt-button-eyes-pressed.png" : "../assets/crt-button-eyes-unpressed.png"; fillMode: Image.PreserveAspectFit; smooth: true }
                 Image { x: crtStage.width * .642; y: crtStage.height * .831; width: crtStage.width * .152; height: crtStage.height * .091; source: app.statusButtonPressed ? "../assets/crt-button-status-pressed.png" : "../assets/crt-button-status-unpressed.png"; fillMode: Image.PreserveAspectFit; smooth: true }
@@ -587,6 +682,8 @@ ApplicationWindow {
             standardBusyAction: app.standardBusyAction
             pendingServiceId: app.pendingServiceId
             pendingServiceAction: app.pendingServiceAction
+            standingBy: app.standingBy
+            standbyActionBusy: app.standbyActionBusy
             onOpenService: app.openService(service)
             onOpenMode: app.openMode(title, serviceIds)
             onServiceAction: app.serviceAction(serviceId, action)
@@ -595,13 +692,30 @@ ApplicationWindow {
             onStopStack: app.standardStackAction("stop")
             onOpenLights: { lightDialog.selectedPreset = app.lightPreset; lightDialog.brightness = app.lightBrightness; lightDialog.open() }
             onRebootMinimalOnce: app.rebootMinimalOnce()
+            onEnterStandby: app.enterStandby()
+            onWakeFromStandby: app.wakeFromStandby()
+            onOpenStandbySettings: { standbyDialog.idleMinutes = app.standbyIdleMinutes; standbyDialog.open() }
         }
+    }
+    // Topmost, invisible: records any touch as activity and, while asleep,
+    // wakes immediately - then declines the event so the real control
+    // underneath (a button, a map drag, etc.) still receives it normally.
+    MouseArea {
+        anchors.fill: parent
+        z: 999
+        propagateComposedEvents: true
+        onPressed: { app.registerTouchActivity(); mouse.accepted = false }
     }
     LightDialog {
         id: lightDialog
         selectedPreset: app.lightPreset
         brightness: app.lightBrightness
         onApplyPreset: app.setLightPreset(preset, brightness)
+    }
+    StandbyDialog {
+        id: standbyDialog
+        idleMinutes: app.standbyIdleMinutes
+        onApplyIdleMinutes: app.setStandbyIdleMinutes(minutes)
     }
     footer: Rectangle {
         id: nav; visible: app.activePage !== 0

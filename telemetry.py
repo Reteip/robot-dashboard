@@ -232,6 +232,25 @@ BATTERY_CURVE_3S_M3PRO = (
     (12.00, 86), (12.18, 92), (12.35, 96), (12.50, 99), (12.65, 100),
 )
 
+BATTERY_CURVE_3S_WHEELTEC = (
+    # Wheeltec E351S 3S LiPo: 10.8V (empty) to 12.6V (full).
+    # Standard 3S OCV curve with adjusted endpoints.
+    (10.8, 0), (11.0, 5), (11.2, 15), (11.4, 25), (11.6, 35),
+    (11.8, 50), (12.0, 65), (12.2, 80), (12.4, 90), (12.6, 100),
+)
+
+VDD_IN_TO_BATTERY_HEALTH = (
+    # VDD_IN rail voltage (measured at 5V regulator input) reflects battery health.
+    # When battery is weak, the boost converter can't maintain 19V properly,
+    # causing VDD_IN to drop. This curve maps VDD_IN to estimated battery health.
+    # VDD_IN range: 5.0V (battery dead) to 5.2V+ (battery good)
+    (5.0, 0),      # Dead battery: boost converter can't maintain 19V
+    (5.05, 10),    # Very weak battery: charging needed soon
+    (5.1, 30),     # Weak battery: consider charging
+    (5.15, 65),    # Fair battery: still usable
+    (5.2, 100),    # Good battery: full charge or new
+)
+
 
 def jpeg_dimensions(payload: bytes) -> tuple[int, int]:
     """Read JPEG dimensions without adding an image-decoding dependency."""
@@ -378,9 +397,8 @@ class DisplayWakeController:
                 self.probe_in_flight = False
 
 
-def battery_percent(voltage: float) -> int:
-    """Estimate a calibrated M3 Pro 3S pack state from pack voltage."""
-    curve = BATTERY_CURVE_3S_M3PRO
+def battery_percent(voltage: float, curve: tuple[tuple[float, int], ...] = BATTERY_CURVE_3S_M3PRO) -> int:
+    """Estimate battery state-of-charge from pack voltage using a calibration curve."""
     if voltage <= curve[0][0]:
         return 0
     if voltage >= curve[-1][0]:
@@ -395,12 +413,14 @@ def battery_percent(voltage: float) -> int:
 class BatteryEstimator:
     """Reject brief ADC/load spikes before deriving a voltage-only SOC."""
 
-    def __init__(self) -> None:
+    def __init__(self, min_voltage: float = 8.5, max_voltage: float = 13.2) -> None:
+        self.min_voltage = min_voltage
+        self.max_voltage = max_voltage
         self.samples: deque[float] = deque(maxlen=5)
         self.filtered_voltage: float | None = None
 
     def update(self, voltage: float) -> float | None:
-        if not 8.5 <= voltage <= 13.2:
+        if not self.min_voltage <= voltage <= self.max_voltage:
             return self.filtered_voltage
         self.samples.append(voltage)
         ordered = sorted(self.samples)
@@ -428,6 +448,7 @@ class TelemetryNode(Node):
                 "active": False, "linear_x": 0.0, "linear_y": 0.0, "angular_z": 0.0,
             },
             "battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
+            "host_battery": {"available": False, "voltage": None, "percent": None, "estimated": True},
             "map": {"available": False, "sequence": 0},
             "tracking": {
                 "active": False, "available": False, "fresh": False,
@@ -461,7 +482,8 @@ class TelemetryNode(Node):
             "events": {"sequence": 0, "values": []},
             "ros_graph": {"online": False, "nodes": 0, "names": [], "updated": 0},
         }
-        self.battery_estimator = BatteryEstimator()
+        self.battery_estimator = BatteryEstimator()  # Robot battery (3S M3Pro)
+        self.host_battery_estimator = BatteryEstimator(min_voltage=4.9, max_voltage=5.3)  # VDD_IN proxy (5.0-5.2V healthy range)
         self.previous_joints: list[float] = []
         self.wiggle_started: float | None = None
         self.wiggle_action = ""
@@ -476,6 +498,7 @@ class TelemetryNode(Node):
         self.light_auto_reset_pending = False
         self.light_standby = False
         self.camera_last_cache = -1.0
+        self.camera_last_warning = -30.0
         self.display_wake = DisplayWakeController(self.get_logger())
         self.tf_buffer = Buffer(cache_time=Duration(seconds=5))
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -500,6 +523,7 @@ class TelemetryNode(Node):
         self.create_subscription(FollowWaypoints.Impl.FeedbackMessage, "/follow_waypoints/_action/feedback", self.on_waypoint_feedback, 10)
         self.create_subscription(Twist, "/cmd_vel", self.on_command, 10)
         self.create_subscription(Float32, "/battery", self.on_battery, 10)
+        self.create_subscription(Float32, "/host_battery", self.on_host_battery, 10)
         self.create_subscription(String, "/tts", self.on_speech, 10)
         self.create_subscription(String, "/voice_speech", self.on_speech, 10)
         self.create_subscription(String, "/voice_state", self.on_voice_state, 10)
@@ -906,6 +930,7 @@ class TelemetryNode(Node):
         now = time.monotonic()
         if now - self.camera_last_cache < 0.5:
             return
+        self.camera_last_cache = now
         payload = bytes(message.data)
         try:
             width, height = jpeg_dimensions(payload)
@@ -915,9 +940,10 @@ class TelemetryNode(Node):
                 handle.write(payload)
             os.replace(temporary, CAMERA_IMAGE)
         except (OSError, ValueError) as error:
-            self.get_logger().warning(f"Could not cache camera frame: {error}")
+            if now - self.camera_last_warning >= 30.0:
+                self.get_logger().warning(f"Could not cache camera frame: {error}")
+                self.camera_last_warning = now
             return
-        self.camera_last_cache = now
         previous = self.data.get("camera", {})
         sequence = int(previous.get("sequence", 0)) + 1 if isinstance(previous, dict) else 1
         self.data["camera"] = {
@@ -1176,6 +1202,21 @@ class TelemetryNode(Node):
             "percent": battery_percent(filtered_voltage),
             "estimated": True,
             "calibration": "m3pro-3s-v2",
+        }
+        self.touch()
+
+    def on_host_battery(self, message: Float32) -> None:
+        vdd_in = round(float(message.data), 2)
+        filtered_voltage = self.host_battery_estimator.update(vdd_in)
+        if filtered_voltage is None:
+            return
+        self.data["host_battery"] = {
+            "available": True,
+            "voltage": vdd_in,  # VDD_IN voltage (5.0-5.2V range)
+            "filtered_voltage": round(filtered_voltage, 3),
+            "percent": battery_percent(filtered_voltage, VDD_IN_TO_BATTERY_HEALTH),
+            "estimated": True,
+            "calibration": "vdd_in-health-proxy",  # Uses VDD_IN as proxy for battery health
         }
         self.touch()
 

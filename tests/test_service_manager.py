@@ -9,6 +9,32 @@ import service_manager
 
 
 class ServiceCatalogTests(unittest.TestCase):
+    def test_manager_clears_only_stale_explore_motion_inhibit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+            inhibit = Path(directory) / "motion-inhibit"
+            inhibit.write_text("explore\n")
+            with mock.patch.object(service_manager, "MOTION_INHIBIT_FILE", inhibit), \
+                 mock.patch.object(manager, "_external_pid", return_value=None):
+                self.assertTrue(manager.clear_stale_explore_inhibit())
+            self.assertFalse(inhibit.exists())
+
+            inhibit.write_text("maintenance\n")
+            with mock.patch.object(service_manager, "MOTION_INHIBIT_FILE", inhibit), \
+                 mock.patch.object(manager, "_external_pid", return_value=None):
+                self.assertFalse(manager.clear_stale_explore_inhibit())
+            self.assertTrue(inhibit.exists())
+
+    def test_manager_preserves_inhibit_while_explore_process_is_active(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+            inhibit = Path(directory) / "motion-inhibit"
+            inhibit.write_text("explore\n")
+            with mock.patch.object(service_manager, "MOTION_INHIBIT_FILE", inhibit), \
+                 mock.patch.object(manager, "_external_pid", return_value=1234):
+                self.assertFalse(manager.clear_stale_explore_inhibit())
+            self.assertTrue(inhibit.exists())
+
     def test_kiosk_is_native_qml_only(self):
         kiosk = service_manager.CATALOG["kiosk"]
         self.assertIn("qml-kiosk.sh", kiosk.command)
@@ -39,6 +65,7 @@ class ServiceCatalogTests(unittest.TestCase):
         self.assertIn("/explore/status", service_manager.HEALTH_TOPICS["explore"])
         self.assertIn("/explore/depth_obstacles", service_manager.HEALTH_TOPICS["explore"])
         self.assertIn("/collision_monitor", service_manager.CATALOG["explore"].nodes)
+        self.assertIn("/explore_directional_safety_gate", service_manager.CATALOG["explore"].nodes)
         self.assertIn("cartographer_ros", service_manager.REQUIRED_PACKAGES["cartographer_localization"])
         self.assertEqual(
             (str(service_manager.MAP_PREFIX.with_suffix(".yaml")), str(service_manager.MAP_PREFIX.with_suffix(".pgm"))),
@@ -512,6 +539,259 @@ class ServiceCatalogTests(unittest.TestCase):
         self.assertIn("M3_MAP_OUTPUT", installer)
         self.assertIn("nav2_map_server", installer)
         self.assertIn("systemctl --user enable --now robot-service-manager.service", installer)
+
+
+class StandbyTests(unittest.TestCase):
+    def setUp(self):
+        # Safety net: this project's tests run on the real robot's Python
+        # environment, and /dev/myserial is the real, shared hardware serial
+        # link to the physical controller (not something the test sandbox
+        # isolates). A prior version of this suite let an unmocked
+        # enter_standby/exit_standby call open that real device and briefly
+        # corrupt the live micro_ros_agent's connection, crashing the actual
+        # robot's controller service. Every test in this class must mock
+        # set_arm_torque (or serial.Serial) explicitly; this guard makes any
+        # test that forgets fail loudly instead of touching real hardware.
+        guard = mock.patch("serial.Serial", side_effect=AssertionError(
+            "Test attempted to open the real serial device - mock set_arm_torque or serial.Serial explicitly."
+        ))
+        guard.start()
+        self.addCleanup(guard.stop)
+
+    def test_config_defaults_and_validates_range(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config_file = Path(directory) / "standby-config.json"
+            with mock.patch.object(service_manager, "STANDBY_CONFIG_FILE", config_file):
+                self.assertEqual({"idle_timeout_minutes": 15}, service_manager.get_standby_config())
+                self.assertEqual({"idle_timeout_minutes": 30}, service_manager.set_standby_config(30))
+                self.assertEqual({"idle_timeout_minutes": 30}, service_manager.get_standby_config())
+                self.assertEqual({"idle_timeout_minutes": 180}, service_manager.set_standby_config(999))
+                self.assertEqual({"idle_timeout_minutes": 1}, service_manager.set_standby_config(-5))
+                with self.assertRaises(ValueError):
+                    service_manager.set_standby_config("not-a-number")
+
+    def test_standby_busy_reflects_active_task_groups(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+
+            def status(service_id, *_args):
+                return {"state": "running" if service_id == "nav2" else "stopped"}
+
+            with mock.patch.object(manager, "ros_nodes", return_value=set()), \
+                 mock.patch.object(manager, "process_snapshot", return_value=[]), \
+                 mock.patch.object(manager, "status", side_effect=status):
+                self.assertTrue(manager.standby_busy())
+
+            with mock.patch.object(manager, "ros_nodes", return_value=set()), \
+                 mock.patch.object(manager, "process_snapshot", return_value=[]), \
+                 mock.patch.object(manager, "status", return_value={"state": "stopped"}):
+                self.assertFalse(manager.standby_busy())
+
+    def test_enter_standby_snapshots_and_stops_running_non_keep_alive_services(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory) / "state")
+            snapshot_file = Path(directory) / "standby-snapshot.json"
+
+            def status(service_id, *_args):
+                return {"state": "running" if service_id in ("camera", "lidar", "arm") else "stopped"}
+
+            with mock.patch.object(service_manager, "STANDBY_SNAPSHOT_FILE", snapshot_file), \
+                 mock.patch.object(manager, "ros_nodes", return_value=set()), \
+                 mock.patch.object(manager, "process_snapshot", return_value=[]), \
+                 mock.patch.object(manager, "status", side_effect=status), \
+                 mock.patch.object(manager, "stop", side_effect=lambda sid: {"id": sid, "state": "stopped"}) as stop:
+                result = manager.enter_standby("manual")
+
+            self.assertEqual({"camera", "lidar", "arm"}, set(result["restore"]))
+            self.assertEqual({"camera", "lidar", "arm"}, {call.args[0] for call in stop.call_args_list})
+            saved = json.loads(snapshot_file.read_text(encoding="utf-8"))
+            self.assertEqual({"camera", "lidar", "arm"}, set(saved["services"]))
+            self.assertEqual("manual", saved["reason"])
+            # controller/asr/dashboard_api/etc. are never captured or stopped.
+            for keep_alive in service_manager.STANDBY_KEEP_ALIVE:
+                self.assertNotIn(keep_alive, result["restore"])
+
+    def test_enter_standby_rejects_double_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory) / "state")
+            snapshot_file = Path(directory) / "standby-snapshot.json"
+            snapshot_file.write_text(json.dumps({"reason": "manual", "entered_at": 0, "services": []}), encoding="utf-8")
+            with mock.patch.object(service_manager, "STANDBY_SNAPSHOT_FILE", snapshot_file):
+                with self.assertRaises(RuntimeError):
+                    manager.enter_standby("manual")
+
+    def test_enter_standby_gracefully_saves_and_stops_active_explore(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory) / "state")
+            snapshot_file = Path(directory) / "standby-snapshot.json"
+
+            def status(service_id, *_args):
+                return {"state": "running" if service_id == "explore" else "stopped"}
+
+            with mock.patch.object(service_manager, "STANDBY_SNAPSHOT_FILE", snapshot_file), \
+                 mock.patch.object(manager, "ros_nodes", return_value=set()), \
+                 mock.patch.object(manager, "process_snapshot", return_value=[]), \
+                 mock.patch.object(manager, "status", side_effect=status), \
+                 mock.patch.object(manager, "save_and_stop_explore", return_value={"state": "stopped"}) as save_stop, \
+                 mock.patch.object(manager, "stop") as stop:
+                result = manager.enter_standby("manual")
+
+            save_stop.assert_called_once()
+            stop.assert_not_called()
+            self.assertIn("explore", result["restore"])
+
+    def test_exit_standby_restores_previous_services_in_dependency_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory) / "state")
+            snapshot_file = Path(directory) / "standby-snapshot.json"
+            snapshot_file.write_text(json.dumps({
+                "reason": "manual", "entered_at": time.time(), "services": ["arm", "camera", "lidar"],
+            }), encoding="utf-8")
+            started_order = []
+            with mock.patch.object(service_manager, "STANDBY_SNAPSHOT_FILE", snapshot_file), \
+                 mock.patch.object(manager, "start", side_effect=lambda sid: started_order.append(sid) or {"id": sid, "state": "running"}):
+                result = manager.exit_standby()
+
+            self.assertFalse(snapshot_file.exists())
+            self.assertEqual(["camera", "lidar", "arm"], started_order)
+            self.assertEqual(["camera", "lidar", "arm"], result["restored"])
+
+    def test_exit_standby_resumes_explore_from_saved_pose_when_available(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory) / "state")
+            snapshot_file = Path(directory) / "standby-snapshot.json"
+            snapshot_file.write_text(json.dumps({
+                "reason": "manual", "entered_at": time.time(), "services": ["explore"],
+            }), encoding="utf-8")
+            with mock.patch.object(service_manager, "STANDBY_SNAPSHOT_FILE", snapshot_file), \
+                 mock.patch.object(manager, "explore_resume_info", return_value={"available": True}), \
+                 mock.patch.object(manager, "resume_explore") as resume_explore, \
+                 mock.patch.object(manager, "start_with_dependencies") as start_with_dependencies:
+                result = manager.exit_standby()
+
+            resume_explore.assert_called_once_with("saved_pose")
+            start_with_dependencies.assert_not_called()
+            self.assertIn("explore", result["restored"])
+
+    def test_exit_standby_is_a_no_op_when_already_awake(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory) / "state")
+            snapshot_file = Path(directory) / "standby-snapshot.json"
+            with mock.patch.object(service_manager, "STANDBY_SNAPSHOT_FILE", snapshot_file):
+                result = manager.exit_standby()
+            self.assertEqual({"standing_by": False, "already_awake": True}, result)
+
+
+class ArmTorqueTests(unittest.TestCase):
+    def setUp(self):
+        # Same safety net as StandbyTests.setUp - see that docstring for why
+        # this matters. Tests here that intentionally exercise the real
+        # serial call path replace sys.modules["serial"] entirely, which
+        # takes precedence over this guard for their duration.
+        guard = mock.patch("serial.Serial", side_effect=AssertionError(
+            "Test attempted to open the real serial device - mock set_arm_torque or serial.Serial explicitly."
+        ))
+        guard.start()
+        self.addCleanup(guard.stop)
+
+    def test_arm_torque_frame_matches_the_vendor_serial_protocol(self):
+        # Bytes independently derived from ~/config_robot.py's
+        # MicroROS_Robot.set_arm_torque/__send framing (HEAD=0xFF,
+        # DEVICE_ID=0xFC, ORDER=0x22, checksum over COMPLEMENT + value).
+        self.assertEqual(bytes([0xFF, 0xFC, 0x04, 0x22, 0x00, 0x26]), service_manager.arm_torque_frame(False))
+        self.assertEqual(bytes([0xFF, 0xFC, 0x04, 0x22, 0x01, 0x27]), service_manager.arm_torque_frame(True))
+
+    def test_set_arm_torque_writes_frame_and_restarts_a_running_controller(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+            connection = mock.MagicMock()
+            connection.__enter__.return_value = connection
+            serial_module = mock.MagicMock()
+            serial_module.Serial.return_value = connection
+            serial_module.SerialException = Exception
+
+            with mock.patch.object(manager, "status", return_value={"state": "running"}), \
+                 mock.patch.object(manager, "stop") as stop, \
+                 mock.patch.object(manager, "start") as start, \
+                 mock.patch.dict("sys.modules", {"serial": serial_module}), \
+                 mock.patch("service_manager.time.sleep"):
+                result = manager.set_arm_torque(False)
+
+            stop.assert_called_once_with("controller")
+            start.assert_called_once_with("controller")
+            serial_module.Serial.assert_called_once_with(str(service_manager.ARM_SERIAL_DEVICE), 2000000, timeout=0.2)
+            connection.write.assert_called_once_with(service_manager.arm_torque_frame(False))
+            connection.flush.assert_called_once()
+            self.assertEqual({"ok": True, "torque_enabled": False, "controller_restarted": True}, result)
+
+    def test_set_arm_torque_leaves_a_stopped_controller_stopped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+            connection = mock.MagicMock()
+            connection.__enter__.return_value = connection
+            serial_module = mock.MagicMock()
+            serial_module.Serial.return_value = connection
+            serial_module.SerialException = Exception
+
+            with mock.patch.object(manager, "status", return_value={"state": "stopped"}), \
+                 mock.patch.object(manager, "stop") as stop, \
+                 mock.patch.object(manager, "start") as start, \
+                 mock.patch.dict("sys.modules", {"serial": serial_module}), \
+                 mock.patch("service_manager.time.sleep"):
+                result = manager.set_arm_torque(True)
+
+            stop.assert_not_called()
+            start.assert_not_called()
+            self.assertEqual({"ok": True, "torque_enabled": True, "controller_restarted": False}, result)
+
+    def test_set_arm_torque_restarts_controller_even_when_the_write_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory))
+            serial_module = mock.MagicMock()
+            serial_module.Serial.side_effect = OSError("device unavailable")
+            serial_module.SerialException = Exception
+
+            with mock.patch.object(manager, "status", return_value={"state": "running"}), \
+                 mock.patch.object(manager, "stop") as stop, \
+                 mock.patch.object(manager, "start") as start, \
+                 mock.patch.dict("sys.modules", {"serial": serial_module}), \
+                 mock.patch("service_manager.time.sleep"):
+                with self.assertRaisesRegex(RuntimeError, "Arm torque command failed"):
+                    manager.set_arm_torque(False)
+
+            stop.assert_called_once_with("controller")
+            start.assert_called_once_with("controller")
+
+    def test_enter_standby_and_exit_standby_never_call_set_arm_torque(self):
+        # Live diagnosis on the real robot proved the currently-flashed
+        # controller firmware no longer implements the legacy raw command
+        # protocol set_arm_torque relies on (reading back the firmware
+        # version - the vendor's own read command - never gets a reply in
+        # that format; the serial link only carries micro-ROS/XRCE-DDS
+        # session traffic). Calling it from standby would only add a
+        # needless controller stop/restart cycle for zero real effect, so
+        # it must stay unwired until firmware support is confirmed again.
+        with tempfile.TemporaryDirectory() as directory:
+            manager = service_manager.ServiceManager(Path(directory) / "state")
+            enter_snapshot = Path(directory) / "standby-snapshot.json"
+
+            with mock.patch.object(service_manager, "STANDBY_SNAPSHOT_FILE", enter_snapshot), \
+                 mock.patch.object(manager, "ros_nodes", return_value=set()), \
+                 mock.patch.object(manager, "process_snapshot", return_value=[]), \
+                 mock.patch.object(manager, "status", return_value={"state": "stopped"}), \
+                 mock.patch.object(manager, "set_arm_torque") as set_arm_torque:
+                manager.enter_standby("manual")
+                set_arm_torque.assert_not_called()
+
+            exit_snapshot = Path(directory) / "standby-snapshot.json"
+            exit_snapshot.write_text(json.dumps({
+                "reason": "manual", "entered_at": time.time(), "services": ["arm"],
+            }), encoding="utf-8")
+            with mock.patch.object(service_manager, "STANDBY_SNAPSHOT_FILE", exit_snapshot), \
+                 mock.patch.object(manager, "start", return_value={"id": "arm", "state": "running"}), \
+                 mock.patch.object(manager, "set_arm_torque") as set_arm_torque:
+                manager.exit_standby()
+                set_arm_torque.assert_not_called()
 
 
 if __name__ == "__main__":

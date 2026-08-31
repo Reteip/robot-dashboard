@@ -11,6 +11,8 @@ Item {
     property string standardBusyAction: ""
     property string pendingServiceId: ""
     property string pendingServiceAction: ""
+    property bool standingBy: false
+    property bool standbyActionBusy: false
     signal openService(var service)
     signal openMode(string title, var serviceIds)
     signal serviceAction(string serviceId, string action)
@@ -19,6 +21,9 @@ Item {
     signal stopStack()
     signal openLights()
     signal rebootMinimalOnce()
+    signal enterStandby()
+    signal wakeFromStandby()
+    signal openStandbySettings()
 
     readonly property var coreIds: ["controller", "base", "odometry", "robot_model", "arm"]
     readonly property var aiIds: ["mcp", "vision", "arm_intelligence", "asr", "openclaw_gateway", "openclaw_bridge"]
@@ -85,6 +90,14 @@ Item {
                 Button { Layout.preferredWidth: 155; Layout.preferredHeight: 46; text: "☀  LIGHTS"; onClicked: root.openLights()
                     contentItem: Text { text: parent.text; color: "#ffe7a0"; font.pixelSize: 12; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                     background: Rectangle { radius: 9; color: "#2c2817"; border.color: "#b69536" }
+                }
+                Button { Layout.preferredWidth: 165; Layout.preferredHeight: 46; enabled: !root.standbyActionBusy; text: root.standbyActionBusy ? "WORKING…" : (root.standingBy ? "☼  WAKE UP" : "☾  STANDBY"); onClicked: root.standingBy ? root.wakeFromStandby() : root.enterStandby()
+                    contentItem: Text { text: parent.text; color: root.standingBy ? "#57db8e" : "#9dc7ff"; font.pixelSize: 12; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    background: Rectangle { radius: 9; color: "#141f36"; border.color: root.standingBy ? "#3fae7a" : "#3b5f8c" }
+                }
+                Button { Layout.preferredWidth: 46; Layout.preferredHeight: 46; text: "⚙"; onClicked: root.openStandbySettings()
+                    contentItem: Text { text: parent.text; color: "#9dc7ff"; font.pixelSize: 18; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    background: Rectangle { radius: 9; color: "#141f36"; border.color: "#3b5f8c" }
                 }
                 Button { Layout.preferredWidth: 240; Layout.preferredHeight: 46; text: "⭮  REBOOT MINIMAL (ONCE)"; enabled: !root.standardStartBusy; onClicked: root.rebootMinimalOnce()
                     contentItem: Text { text: parent.text; color: "#ffd7d7"; font.pixelSize: 11; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }

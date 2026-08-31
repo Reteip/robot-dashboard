@@ -88,6 +88,28 @@ class TelemetryMathTests(unittest.TestCase):
             self.assertEqual((640, 480), (
                 collector.data["camera"]["width"], collector.data["camera"]["height"]))
 
+    def test_invalid_camera_frames_are_rate_limited(self):
+        class Collector:
+            data = {"camera": {"sequence": 0}}
+            camera_last_cache = -1.0
+            camera_last_warning = -30.0
+            logger = mock.Mock()
+
+            def get_logger(self):
+                return self.logger
+
+        collector = Collector()
+        message = telemetry.CompressedImage(data=b"not-jpeg")
+        with mock.patch("telemetry.time.monotonic", side_effect=[10.0, 10.1, 10.6]), \
+             mock.patch("telemetry.jpeg_dimensions", side_effect=ValueError("not a JPEG image")) as dimensions:
+            telemetry.TelemetryNode.on_camera_image(collector, message)
+            telemetry.TelemetryNode.on_camera_image(collector, message)
+            telemetry.TelemetryNode.on_camera_image(collector, message)
+
+        self.assertEqual(2, dimensions.call_count)
+        collector.logger.warning.assert_called_once_with(
+            "Could not cache camera frame: not a JPEG image")
+
     def test_display_wake_is_x11_only_and_never_calls_face_api(self):
         logger = mock.Mock()
         controller = telemetry.DisplayWakeController(logger)
@@ -642,7 +664,11 @@ class ServerParsingTests(unittest.TestCase):
 
     def test_service_proxy_allows_clean_shutdown_window(self):
         source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
-        self.assertIn("HTTPConnection(SERVICE_MANAGER_HOST, SERVICE_MANAGER_PORT, timeout=30)", source)
+        # The default 30s window covers an ordinary service stop/start; the
+        # caller-supplied timeout lets multi-service standby enter/exit calls
+        # (see StandbyIdleMonitor and the standby routes) ask for longer.
+        self.assertIn("def proxy_service_manager(self, method: str, path: str, body: bytes | None = None, timeout: float = 30) -> None:", source)
+        self.assertIn("HTTPConnection(SERVICE_MANAGER_HOST, SERVICE_MANAGER_PORT, timeout=timeout)", source)
 
     def test_exit_uses_service_manager_to_stop_the_owned_kiosk(self):
         source = (Path(__file__).resolve().parents[1] / "server.py").read_text(encoding="utf-8")
@@ -807,6 +833,98 @@ class ServerParsingTests(unittest.TestCase):
         self.assertEqual(result["robot"]["name"], "KruitbosRos")
         self.assertTrue({"temperature", "cpu_percent", "memory", "disk_percent", "uptime_seconds", "jetson_power", "tegrastats"} <= set(result["system"]))
         self.assertTrue({"network", "ros", "telemetry", "timestamp"} <= set(result))
+
+
+class StandbyActivityTests(unittest.TestCase):
+    def setUp(self):
+        server.record_activity()
+
+    def test_record_activity_resets_the_idle_clock(self):
+        with mock.patch("server.time.monotonic", return_value=100.0):
+            server.record_activity()
+        with mock.patch("server.time.monotonic", return_value=112.5):
+            self.assertAlmostEqual(12.5, server.seconds_since_activity())
+
+    def test_call_service_manager_sends_token_and_parses_json(self):
+        response = mock.Mock(status=200, read=mock.Mock(return_value=b'{"standing_by": false}'))
+        connection = mock.Mock()
+        connection.getresponse.return_value = response
+        with mock.patch("server.HTTPConnection", return_value=connection), \
+             mock.patch("server.read_text", return_value="secret-token"):
+            status_code, payload = server.call_service_manager("GET", "/v1/standby")
+        self.assertEqual(200, status_code)
+        self.assertEqual({"standing_by": False}, payload)
+        self.assertEqual("secret-token", connection.request.call_args.kwargs["headers"]["X-M3-Service-Token"])
+        connection.close.assert_called_once()
+
+    def test_idle_monitor_skips_while_already_standing_by(self):
+        monitor = server.StandbyIdleMonitor()
+        with mock.patch("server.call_service_manager", return_value=(200, {"standing_by": True})) as call, \
+             mock.patch("server.record_activity") as record:
+            monitor._tick()
+        call.assert_called_once_with("GET", "/v1/standby", timeout=8)
+        record.assert_called_once()
+
+    def test_idle_monitor_skips_and_resets_clock_while_busy(self):
+        monitor = server.StandbyIdleMonitor()
+        with mock.patch("server.call_service_manager", return_value=(200, {"standing_by": False, "busy": True})) as call, \
+             mock.patch("server.robot_telemetry", return_value={"speech": {"state": "idle"}}), \
+             mock.patch("server.record_activity") as record:
+            monitor._tick()
+        call.assert_called_once_with("GET", "/v1/standby", timeout=8)
+        record.assert_called_once()
+
+    def test_idle_monitor_treats_active_speech_as_activity(self):
+        monitor = server.StandbyIdleMonitor()
+        with mock.patch("server.call_service_manager", return_value=(200, {"standing_by": False, "busy": False})), \
+             mock.patch("server.robot_telemetry", return_value={"speech": {"state": "listening"}}), \
+             mock.patch("server.seconds_since_activity", return_value=0.0), \
+             mock.patch("server.record_activity") as record:
+            monitor._tick()
+        record.assert_called_once()
+
+    def test_idle_monitor_enters_standby_once_timeout_elapses(self):
+        monitor = server.StandbyIdleMonitor()
+
+        def call_service_manager(method, path, *args, **kwargs):
+            if path == "/v1/standby":
+                return 200, {"standing_by": False, "busy": False}
+            if path == "/v1/standby/config":
+                return 200, {"idle_timeout_minutes": 10}
+            if path == "/v1/standby/enter":
+                return 200, {"standing_by": True}
+            raise AssertionError(f"unexpected call: {method} {path}")
+
+        with mock.patch("server.call_service_manager", side_effect=call_service_manager) as call, \
+             mock.patch("server.robot_telemetry", return_value={"speech": {"state": "idle"}}), \
+             mock.patch("server.seconds_since_activity", return_value=10 * 60 + 1), \
+             mock.patch("server.record_activity") as record:
+            monitor._tick()
+
+        enter_calls = [c for c in call.call_args_list if c.args[1] == "/v1/standby/enter"]
+        self.assertEqual(1, len(enter_calls))
+        self.assertEqual(b'{"reason":"idle-timeout"}', enter_calls[0].args[2])
+        record.assert_called_once()
+
+    def test_idle_monitor_stays_asleep_below_the_configured_timeout(self):
+        monitor = server.StandbyIdleMonitor()
+
+        def call_service_manager(method, path, *args, **kwargs):
+            if path == "/v1/standby":
+                return 200, {"standing_by": False, "busy": False}
+            if path == "/v1/standby/config":
+                return 200, {"idle_timeout_minutes": 10}
+            raise AssertionError(f"unexpected call: {method} {path}")
+
+        with mock.patch("server.call_service_manager", side_effect=call_service_manager) as call, \
+             mock.patch("server.robot_telemetry", return_value={"speech": {"state": "idle"}}), \
+             mock.patch("server.seconds_since_activity", return_value=10 * 60 - 1), \
+             mock.patch("server.record_activity") as record:
+            monitor._tick()
+
+        enter_calls = [c for c in call.call_args_list if c.args[1] == "/v1/standby/enter"]
+        self.assertEqual(0, len(enter_calls))
+        record.assert_not_called()
 
 
 if __name__ == "__main__":
